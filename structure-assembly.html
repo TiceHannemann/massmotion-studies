@@ -520,11 +520,12 @@ const colLines = (() => {
   const caps = byPhase.caps.filter(i => i.sub === 'cap').sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.c.y - b.c.y);
   caps.forEach((it, i) => {
     // each column line is poured as a run, with a short pause before the next line starts
-    const s = ph.t0 + 0.4 + (ph.d * 0.62) * (colLines ? ((it.line ?? 0) + 0.7 * caps.filter(c => c.line === it.line).indexOf(it) / Math.max(1, caps.filter(c => c.line === it.line).length)) / colLines : i / (caps.length - 1));
+    // the three mats are poured first; the caps follow once they are done
+    const s = ph.t0 + ph.d * 0.52 + (ph.d * 0.32) * (colLines ? ((it.line ?? 0) + 0.7 * caps.filter(c => c.line === it.line).indexOf(it) / Math.max(1, caps.filter(c => c.line === it.line).length)) / colLines : i / (caps.length - 1));
     setGrow(it, [[s, it.o.min[2]], [s + 0.7, it.o.max[2] + 0.05]]);
   });
   byPhase.caps.filter(i => i.sub === 'mat').forEach((it, i) => {
-    const s = ph.t0 + 0.3 + i * 0.5; setGrow(it, [[s, it.o.min[2]], [s + ph.d * 0.55, it.o.max[2] + 0.05]]);
+    const s = ph.t0 + 0.2 + i * 0.4; setGrow(it, [[s, it.o.min[2]], [s + ph.d * 0.3, it.o.max[2] + 0.05]]);
   });
 }
 // The parking structure goes up one floor at a time, each column lift braced by the slab above it
@@ -537,8 +538,10 @@ const colLines = (() => {
   const soffit = (sub, dflt) => { const s = byPhase.parking.filter(i => i.sub === sub); return s.length ? Math.max(...s.map(i => i.o.min[2])) : dflt; };
   const L1 = soffit('slab1', 69.6), L2 = soffit('slab2', 83.6);
   const ph = P.parking, t0 = ph.t0, d = ph.d, at = (f) => t0 + f * d, pc = P.cols;
-  // [start, end] of each column lift: the first in step 2, the other two between the slab pours
-  const lifts = [[pc.t0 + 0.2, pc.t1 - 0.2, 56, L1], [at(0.36), at(0.55), L1, L2], [at(0.70), at(0.90), L2, Infinity]];
+  // One thing at a time on each level: the slab is poured, then the shear walls rise to the next
+  // level, then the columns, then that level's slab. [start, end] of each column lift: the first in
+  // its own phase, the other two after the walls of their level.
+  const lifts = [[pc.t0 + 0.2, pc.t1 - 0.2, 56, L1], [at(0.44), at(0.55), L1, L2], [at(0.81), at(0.96), L2, Infinity]];
   for (const it of byPhase.parking.filter(i => i.sub === 'col')) {
     const f = colLines ? (it.line ?? 0) / Math.max(1, colLines - 1) : (it.c.x - 94) / 392;
     const top = it.o.max[2] + 0.05, keys = [];
@@ -550,10 +553,10 @@ const colLines = (() => {
   }
   for (const it of byPhase.parking) {
     const top = it.o.max[2] + 0.05;
-    if (it.sub === 'wall') setGrow(it, [[t0, 56], [at(0.2), 70.5], [at(0.36), 70.5], [at(0.55), 84.5], [at(0.7), 84.5], [at(0.95), top]], false);
-    else if (it.sub === 'slab0') setSweep(it, t0, at(0.1));
-    else if (it.sub === 'slab1') setSweep(it, at(0.2), at(0.35));
-    else if (it.sub === 'slab2') setSweep(it, at(0.55), at(0.69));
+    if (it.sub === 'wall') setGrow(it, [[at(0.09), 56], [at(0.18), 70.5], [at(0.33), 70.5], [at(0.43), 84.5], [at(0.69), 84.5], [at(0.80), top]], false);
+    else if (it.sub === 'slab0') setSweep(it, t0, at(0.08));
+    else if (it.sub === 'slab1') setSweep(it, at(0.19), at(0.32));
+    else if (it.sub === 'slab2') setSweep(it, at(0.56), at(0.68));
   }
 }
 // Podium deck and entrance structure
@@ -585,7 +588,7 @@ const SPLICES = 3;
   });
   byPhase.cores.filter(i => i.sub === 'head').sort((a, b) => a.c.y - b.c.y || a.o.min[2] - b.o.min[2])
     .forEach((it, i) => { const s = A + D * (0.34 + i * 0.025); setDrop(it, s, s + 1.4); it.approach = 'deck'; });
-  const p0 = A + D * 0.44, p1 = A + D * 0.92;
+  const p0 = A + D * 0.53, p1 = A + D * 0.93; // the pour starts once the last head is set
   for (const it of byPhase.cores) {
     const top = it.o.max[2] + 0.05;
     if (it.sub === 'strut') setGrow(it, [[p0, it.o.min[2]], [p1, top]], false);
@@ -1031,12 +1034,34 @@ const slabTime = new Map(); // voxel → when its slab's metal deck goes down
     if (major === 'truss') for (const it of items) if (/Under-deck/.test(it.layer?.name || '') && it.t1 > s.tReady) s.tReady = it.t1;
     s.carrier = major;
   }
-  let last = -Infinity;
-  for (const s of ALL_SLABS.slice().sort((a, b) => a.tReady - b.tReady || a.min[2] - b.min[2])) {
-    s.tDeck = Math.max(s.tReady + 0.3, last + 1.0); last = s.tDeck;
+  // A pour stops the job: it starts when the stage that completes the slab's framing is finished (the
+  // end of that member's layer, so nothing of the layer is still going in) and nothing else moves
+  // until the concrete is placed. See the build clock below.
+  const plan = (s) => (s.max[0] - s.min[0]) * (s.max[1] - s.min[1]);
+  for (const s of ALL_SLABS) {
+    const L = LAYERS.find(L => L.t1 !== undefined && s.tReady >= L.t0 - 1e-6 && s.tReady <= L.t1 + 1e-6);
+    s.tDeck = L ? Math.max(s.tReady, L.t1 - 0.05) : s.tReady;
+    s.pourW = 2.2 + Math.min(1.6, Math.sqrt(plan(s)) / 160); // deck, mat and pour
     for (const k of s.cells) { const t = slabTime.get(k); if (t === undefined || s.tDeck < t) slabTime.set(k, s.tDeck); }
   }
 }
+// The build clock. Everything the planner schedules (steel, cranes, shoring, the garage) runs on build
+// time; the timeline the viewer sees adds a hold for each slab pour, during which build time stands
+// still and only the pour moves. So no group goes up while a floor is being decked and poured.
+const PAUSES = ALL_SLABS.map(s => ({ s, tb: s.tDeck, w: s.pourW + 0.5 })).sort((a, b) => a.tb - b.tb || a.s.min[2] - b.s.min[2]);
+{ let acc = 0; for (const p of PAUSES) { p.T0 = p.tb + acc; acc += p.w; p.T1 = p.T0 + p.w; } }
+const SHOW_TOTAL = TOTAL + PAUSES.reduce((a, p) => a + p.w, 0);
+function buildTime(Ts) { // displayed time -> build time
+  let shift = 0;
+  for (const p of PAUSES) { if (Ts < p.T0) break; if (Ts < p.T1) return p.tb; shift += p.w; }
+  return Ts - shift;
+}
+function showTime(tb) { // build time -> displayed time (a hold at tb starts at that moment)
+  let shift = 0;
+  for (const p of PAUSES) { if (p.tb < tb) shift += p.w; else break; }
+  return tb + shift;
+}
+const pauseAt = (Ts) => PAUSES.find(p => Ts >= p.T0 && Ts < p.T1);
 // When each voxel is first occupied
 const cellTime = new Map();
 for (const it of items) {
@@ -1123,6 +1148,8 @@ for (const req of shoreReqs) {
   }
 }
 for (const req of shoreReqs) for (const it of req.its || [req.it]) if (!it.towered) it.shore = false; // no clear spot for a tower
+// a tower is never half-raised through a pour hold: one that would be is raised before the hold
+for (const s of shores) for (const p of PAUSES) if (p.tb > s.tUp - 0.01 && p.tb < s.tUp + 1.45) s.tUp = p.tb - 1.5;
 planStats.extraTowers = shoreReqs.filter(r => r.extra && r.built).length + ' of ' + shoreReqs.filter(r => r.extra).length;
 // one tower per spot, struck in order once the outer shell grid is closed
 shores.sort((a, b) => a.x - b.x);
@@ -1553,6 +1580,8 @@ function addPick(c, pk) {
 }
 const canTake = (c, t0, t1, x, y) => {
   const r = Math.hypot(x - c.x, y - c.y);
+  // no lift may run through a pour hold, or its load would hang over the pour while the build waits
+  if (PAUSES.some(p => p.tb > t0 - TRAVEL - RET_MIN && p.tb < t1 + HOLD + RET_MIN)) return false;
   return r < c.jib - 8 && r > 30 && t0 - TRAVEL >= c.ready && t0 - TRAVEL >= c.free + RET_MIN && t1 + HOLD < c.down;
 };
 // Rebar cages for the core (crane A) and struts (crane B) while they climb
@@ -1694,15 +1723,17 @@ function updateCranes(T) {
 // UI: caption, timeline, controls
 // ---------------------------------------------------------------------------------------------
 const track = $('#track'), tip = $('#tip'), head = $('#head');
+// T is the displayed time (with the pour holds); the timeline, readout and scrubbing all use it
+for (const s of STEPS) { s.T0 = showTime(s.t0); s.T1 = showTime(s.t1); }
 const segs = STEPS.map((s) => {
   const el = document.createElement('div'); el.className = 'seg';
-  el.style.left = `calc(${s.t0 / TOTAL * 100}% + 1px)`; el.style.width = `calc(${(s.t1 - s.t0) / TOTAL * 100}% - 2px)`;
+  el.style.left = `calc(${s.T0 / SHOW_TOTAL * 100}% + 1px)`; el.style.width = `calc(${(s.T1 - s.T0) / SHOW_TOTAL * 100}% - 2px)`;
   el.appendChild(document.createElement('i')); track.appendChild(el); return el;
 });
 let T = 0, playing = true, speed = 1, cutaway = false, userCam = false, lastPhase = -1;
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const ICON = { play: '<svg viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z"/></svg>', pause: '<svg viewBox="0 0 12 12"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>' };
-function setPlaying(v) { playing = v; $('#play').innerHTML = v ? ICON.pause : ICON.play; if (v && T >= TOTAL) T = 0; }
+function setPlaying(v) { playing = v; $('#play').innerHTML = v ? ICON.pause : ICON.play; if (v && T >= SHOW_TOTAL) T = 0; }
 setPlaying(true);
 $('#play').onclick = () => setPlaying(!playing);
 $('#speed').onchange = (e) => speed = +e.target.value;
@@ -1712,19 +1743,20 @@ $('#reset').onclick = () => { userCam = false; };
 addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'SELECT') { e.preventDefault(); setPlaying(!playing); } });
 controls.addEventListener('start', () => { userCam = true; });
 
-const tAt = (e) => { const r = track.getBoundingClientRect(); return clamp01((e.clientX - r.left) / r.width) * TOTAL; };
+const tAt = (e) => { const r = track.getBoundingClientRect(); return clamp01((e.clientX - r.left) / r.width) * SHOW_TOTAL; };
 let dragging = false;
 track.addEventListener('pointerdown', (e) => { dragging = true; track.setPointerCapture(e.pointerId); T = tAt(e); });
 track.addEventListener('pointermove', (e) => {
-  const t = tAt(e), st = STEPS.findLast(s => s.t0 <= t) || STEPS[0];
-  tip.textContent = `${st.step}. ${st.name}`; tip.style.left = `${t / TOTAL * 100}%`; tip.style.opacity = 1;
+  const t = tAt(e), st = STEPS.findLast(s => s.T0 <= t) || STEPS[0];
+  tip.textContent = `${st.step}. ${st.name}`; tip.style.left = `${t / SHOW_TOTAL * 100}%`; tip.style.opacity = 1;
   if (dragging) T = t;
 });
 track.addEventListener('pointerleave', () => { tip.style.opacity = 0; });
 track.addEventListener('pointerup', () => { dragging = false; });
 
 function updateUI() {
-  const idx = PHASES.findLastIndex(p => p.t0 <= T);
+  const tb = buildTime(T);
+  const idx = PHASES.findLastIndex(p => p.t0 <= tb);
   const ph = PHASES[Math.max(0, idx)];
   if (idx !== lastPhase) {
     lastPhase = idx;
@@ -1732,10 +1764,10 @@ function updateUI() {
     $('#title').textContent = ph.name; $('#desc').textContent = ph.desc;
   }
   segs.forEach((el, i) => {
-    const s = STEPS[i]; el.firstChild.style.width = `${clamp01((T - s.t0) / (s.t1 - s.t0)) * 100}%`; el.classList.toggle('on', s.step === ph.step);
+    const s = STEPS[i]; el.firstChild.style.width = `${clamp01((T - s.T0) / (s.T1 - s.T0)) * 100}%`; el.classList.toggle('on', s.step === ph.step);
   });
-  head.style.left = `calc(${T / TOTAL * 100}% - 1px)`;
-  $('#time').textContent = `${fmt(T)} / ${fmt(TOTAL)}`;
+  head.style.left = `calc(${T / SHOW_TOTAL * 100}% - 1px)`;
+  $('#time').textContent = `${fmt(T)} / ${fmt(SHOW_TOTAL)}`;
   return ph;
 }
 
@@ -1813,7 +1845,8 @@ const decks = (() => {
   const plan = (s) => (s.max[0] - s.min[0]) * (s.max[1] - s.min[1]);
   const schedule = (list) => {
     list.forEach((s) => {
-      const t = s.tDeck, w = 2.2 + Math.min(1.6, Math.sqrt(plan(s)) / 160), timber = s.mat === 'wood';
+      // on the displayed timeline: inside this slab's hold, while the build stands still
+      const t = PAUSES.find(p => p.s === s).T0 + 0.15, w = s.pourW, timber = s.mat === 'wood';
       const z0 = s.min[2], z1 = s.max[2];
       // concrete slabs in the weathered plaster, timber floors in the wood, metal decking in the zinc
       const sk = timber ? 'wood' : 'plaster';
@@ -1834,7 +1867,7 @@ const decks = (() => {
       out.push(timber
         ? { slab, ps, xa, xb, s0: t, s1: t + w * 0.9, slabMat, timber, name: s.name, derived: !!s.derived }
         : { deck, slab, pd, ps, xa, xb, d0: t, d1: t + w * 0.45, s0: t + w * 0.4, s1: t + w * 0.92, slabMat, name: s.name, derived: !!s.derived });
-      Object.assign(out[out.length - 1], { tReady: s.tReady, carriedBy: s.carriedBy, carrier: s.carrier, z: Math.round(s.min[2]) });
+      Object.assign(out[out.length - 1], { tReady: s.tReady, tb: s.tDeck, carriedBy: s.carriedBy, carrier: s.carrier, z: Math.round(s.min[2]) });
     });
   };
   schedule(ALL_SLABS.slice().sort((a, b) => a.tDeck - b.tDeck));
@@ -1898,10 +1931,11 @@ const rebar = (() => {
     }
   }
   // register an element: shown from v0 to v1; `top(T)` (optional) clips it to a height
-  const add = (bars, v0, v1, top) => {
+  // `shown`: the times are on the displayed timeline (the floor slabs, poured during holds), not build time
+  const add = (bars, v0, v1, top, shown = false) => {
     const mesh = bars.mesh(); if (!mesh) return;
     const plane = top ? zPlane(mesh.material) : null;
-    els.push({ mesh, v0, v1, top, plane, n: bars.i.length / 24 });
+    els.push({ mesh, v0, v1, top, plane, shown, n: bars.i.length / 24 });
   };
   const grow = (it, lead) => (T) => (it.clipZ ?? it.o.min[2]) + lead;
 
@@ -2004,7 +2038,7 @@ const rebar = (() => {
   // the floor slabs on their metal deck, after the deck is down and before the pour
   for (const L of decks.slabs) {
     if (L.timber) continue;
-    const bars = new Bars(); grid(bars, surface(L.slab.geometry), 0.3); add(bars, L.d1 - 0.2, L.s1 + 0.3);
+    const bars = new Bars(); grid(bars, surface(L.slab.geometry), 0.3); add(bars, L.d1 - 0.2, L.s1 + 0.3, null, true);
   }
   // mat foundations: a top and a bottom mat; pile caps: a bottom grid each, all in one batch
   for (const it of items.filter(i => i.sub === 'mat')) {
@@ -2021,8 +2055,9 @@ const rebar = (() => {
     if (t0 < t1) add(bars, t0 - 0.8, t1 + 0.3);
   }
   return {
-    update(T) {
+    update(tb, Ts) {
       for (const e of els) {
+        const T = e.shown ? Ts : tb;
         e.mesh.visible = T >= e.v0 && T < e.v1;
         if (e.mesh.visible && e.plane) e.plane.constant = e.top(T);
       }
@@ -2095,11 +2130,13 @@ const KEY = [];
     L.key = [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
   }
   for (const K of KEY) {
+    K.shown = !K.items.length && K.slabs.length > 0; // slab rows run on the displayed timeline (pours happen in holds)
     K.t0 = Math.min(...K.items.map(it => it.t0), ...K.slabs.map(s => s.d0 ?? s.s0));
     K.done = Math.max(...K.items.map(it => it.t1), ...K.slabs.map(s => s.s1));
     K.n = K.items.length + K.slabs.length;
+    K.order = K.shown ? Math.min(...K.slabs.map(s => s.tb)) : K.t0;
   }
-  KEY.sort((a, b) => a.t0 - b.t0);
+  KEY.sort((a, b) => a.order - b.order);
   // One vivid ramp in build order (OKLCH, so every step looks equally far from the last): cobalt for
   // the substructure, through violet and magenta for the shells, to coral, orange and amber for the
   // last groups. A lightness alternation keeps neighbouring groups apart.
@@ -2129,23 +2166,24 @@ function oklch(L, C, hDeg) { // OKLCH to a linear-sRGB THREE.Color (three's work
 let paintMode = 'auto';
 const iso = new Set();
 const realTmp = new THREE.Color();
-function paintColour(m, K, real, T) {
+function paintColour(m, K, real, T, settle) {
   if (paintMode === 'material' || T < K.t0) { m.color.copy(real); return; }
   if (paintMode === 'group') { m.color.copy(K.color); return; }
-  m.color.lerpColors(HIGHLIGHT, real, ease((T - K.done) / 1.5)); // settles into its material once the group is in
+  // settles into its material once the group is in, on the displayed clock, so it does not stay lit through a pour hold
+  m.color.lerpColors(HIGHLIGHT, real, ease((settle ?? (T - K.done)) / 1.5));
 }
 function setOpacity(mesh, op) {
   const m = mesh.material;
   if (op < 0.999) { m.transparent = true; m.opacity = op; m.depthWrite = op > 0.6; mesh.castShadow = op > 0.5; }
   else { m.opacity = 1; m.transparent = false; m.depthWrite = true; mesh.castShadow = true; }
 }
-function paint(T) {
+function paint(T, Ts) { // T: build time, Ts: displayed time
   // everything built stays solid; only isolation fades groups back, and never the core
   const opOf = (K) => !iso.size || !K || iso.has(K) || K.core ? 1 : 0.07;
   for (const it of items) {
     const K = it.key, m = it.mesh.material;
     if (K && it.mesh.visible) {
-      paintColour(m, K, it.wet ? realTmp.copy(m.color) : m.userData.base, T);
+      paintColour(m, K, it.wet ? realTmp.copy(m.color) : m.userData.base, T, T >= K.done ? Ts - showTime(K.done) : undefined);
       if (paintMode !== 'material') m.emissive.setRGB(0, 0, 0); // the group colour marks new work; no orange flash
     }
     if (it.mode === 'fade') { if (iso.size) setOpacity(it.mesh, 0.07); continue; }
@@ -2153,7 +2191,7 @@ function paint(T) {
   }
   for (const K of KEY) for (const s of K.slabs) {
     // slabs are poured one by one across the programme: each is highlighted only while its own pour is on
-    paintColour(s.slabMat, { t0: s.d0 ?? s.s0, done: s.s1, color: K.color }, s.timber ? s.slabMat.userData.base || COL.wood : realTmp.copy(s.slabMat.color), T);
+    paintColour(s.slabMat, { t0: s.d0 ?? s.s0, done: s.s1, color: K.color }, s.timber ? s.slabMat.userData.base || COL.wood : realTmp.copy(s.slabMat.color), Ts);
     for (const mesh of [s.slab, s.deck]) if (mesh) setOpacity(mesh, opOf(K));
   }
 }
@@ -2178,9 +2216,10 @@ $('#paint').onchange = (e) => { paintMode = e.target.value; };
 $('#keybtn').onclick = (e) => { keyEl.hidden = !keyEl.hidden; e.currentTarget.setAttribute('aria-pressed', !keyEl.hidden); };
 if (innerWidth < 640) { keyEl.hidden = true; $('#keybtn').setAttribute('aria-pressed', 'false'); }
 let keyShown = -1;
-function updateKey(T) {
+function updateKey(tb, Ts) {
   let shown = 0;
   for (const K of KEY) {
+    const T = K.shown ? Ts : tb; // slab rows on the displayed clock, steel and concrete on build time
     const on = T >= K.t0;
     if (K.row.hidden === on) K.row.hidden = !on;
     if (!on) continue;
@@ -2200,7 +2239,13 @@ function updateKey(T) {
 
 const layerEl = $('#layer');
 layerEl.style.color = '#' + HIGHLIGHT.clone().lerp(new THREE.Color(0, 0, 0), 0.25).getHexString(); // matches the work going up
-function updateLayerLine(T) {
+function updateLayerLine(T, Ts) {
+  const P0 = pauseAt(Ts);
+  if (P0) { // a pour hold: the build stands still while this floor is decked and poured
+    const s = P0.s, z = Math.round(s.min[2]);
+    layerEl.textContent = s.mat === 'wood' ? `Laying the timber deck at ${z} ft; the steel waits` : `Decking and pouring the slab at ${z} ft; the steel waits until it is placed`;
+    return;
+  }
   const L = LAYERS.find(L => L.items && T >= L.t0 && T < L.t1 + 0.6);
   if (!L || !L.key) { layerEl.textContent = ''; return; }
   const K = L.key, done = K.items.filter(it => T >= it.t1).length;
@@ -2212,16 +2257,17 @@ initCamera();
 const clock = new THREE.Clock();
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.1);
-  if (playing && !dragging) { T += dt * speed; if (T >= TOTAL) { T = TOTAL; setPlaying(false); } }
-  updateCranes(T);
-  for (const it of items) it.apply(T);
-  updateSpoil(T); updateSoldiers(T); updateShoring(T); updateStrutWorks(T); updateLayerLine(T);
-  hoard.update(T); decks.update(T); rebar.update(T); paint(T); updateKey(T);
-  const act = updatePiles(T);
+  if (playing && !dragging) { T += dt * speed; if (T >= SHOW_TOTAL) { T = SHOW_TOTAL; setPlaying(false); } }
+  const tb = buildTime(T); // the build stands still while a slab is poured
+  updateCranes(tb);
+  for (const it of items) it.apply(tb);
+  updateSpoil(tb); updateSoldiers(tb); updateShoring(tb); updateStrutWorks(tb); updateLayerLine(tb, T);
+  hoard.update(tb); decks.update(T); rebar.update(tb, T); paint(tb, T); updateKey(tb, T);
+  const act = updatePiles(tb);
   rig.visible = !!act;
   if (act) rig.position.set(act[0], act[1], FLOOR + 1.2);
   const cz = coreIt.clipZ ?? 0;
-  collar.visible = coreIt.mesh.visible && T < coreIt.t1 && cz > 57;
+  collar.visible = coreIt.mesh.visible && tb < coreIt.t1 && cz > 57;
   collar.position.z = cz - 2.5;
   const ph = updateUI();
   guideCamera(ph, dt);
@@ -2231,7 +2277,7 @@ function frame() {
 }
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 $('#load').style.opacity = 0; setTimeout(() => $('#load').remove(), 700);
-window.__sa = { setT: (t) => { T = Math.min(TOTAL, Math.max(0, t)); }, PHASES, items, setPlaying, cranes, planStats,
+window.__sa = { setT: (t) => { T = Math.min(SHOW_TOTAL, Math.max(0, t)); }, PHASES, items, setPlaying, cranes, planStats, buildTime, showTime, PAUSES, SHOW_TOTAL,
   look: (x, y, z, cx, cy, cz) => { userCam = true; controls.autoRotate = false; controls.target.set(x, y, z); camera.position.set(cx, cy, cz); controls.update(); },
   soldierCut, soldierPos, KEY, iso, setPaint: (m) => { paintMode = m; $('#paint').value = m; }, DERIVED, decks };
 frame();
