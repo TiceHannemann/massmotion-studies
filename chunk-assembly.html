@@ -72,7 +72,7 @@
 <div id="tools">
   <button id="orbit" aria-pressed="true" title="Slowly orbit the camera along the timeline">Orbit</button>
   <button id="cut" aria-pressed="false" title="Ghost the outer layers">Cutaway</button>
-  <button id="tags" aria-pressed="true" title="Leader tags during the close-ups">Tags</button>
+  <button id="tags" aria-pressed="true" title="Callouts naming each layer as it arrives">Callouts</button>
   <button id="reset" title="Return to the guided camera">Reset view</button>
   <button id="logoBtn" title="Add a logo to the exported video">Logo…</button><input id="logoFile" type="file" accept="image/*">
   <button id="export" title="Render the sequence to a 1080p MP4">Export MP4</button>
@@ -90,131 +90,122 @@
 
 <script type="module">
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 /* =====================================================================
    CONFIG: edit freely. Times are in seconds on the timeline clock.
    ===================================================================== */
-const END_T = 29.8;              // total length (about 1 s of orbit after the reveal)
+const END_T = 31.5;              // total length (about 1.5 s of orbit after the last layer)
 const FPS = 30, OUT_W = 1920, OUT_H = 1080, BITRATE = 24e6;
-const RECENTER = [207, 25, 0];   // Rhino-space offset applied before the Z-up → Y-up rotation
+let RECENTER = [0, 0, 0];        // set from the model's box on load: Rhino-space offset before the Z-up → Y-up rotation
 const FOV = 30;
 const ORBIT = { az0: -20, degPerSec: -3, el: 18 };   // azimuth in degrees from Rhino +X (−90 = looking at the front/section face)
 const SHADOW_GROUND = 0.16;       // opacity of the shadow-catcher under the model (0 = off)
 const DEFAULT_TRAVEL = 0.9;       // seconds each piece takes to fly in (capped by its layer's duration)
 
-// Materials: first rule whose regex matches the layer name wins. Edit colors here.
+// Materials, keyed by the Rhino material each layer carries (colours from the model's .mtl, finish set here).
 const MATS = {
-  steel:   { color:'#7c3f24', metalness:.35, roughness:.72 },
-  metal:   { color:'#8e9296', metalness:.75, roughness:.42 },
-  pink:    { color:'#efc9c6', metalness:0,   roughness:.95 },
-  drywall: { color:'#f3f1ea', metalness:0,   roughness:.9 },
-  cement:  { color:'#bab09d', metalness:0,   roughness:.95 },
-  black:   { color:'#151515', metalness:0,   roughness:.7 },
-  rubber:  { color:'#2a2a2a', metalness:0,   roughness:.95 },
-  alum:    { color:'#d6d9dc', metalness:.6,  roughness:.32 },
-  glass:   { color:'#d3e8f3', metalness:0,   roughness:.05, opacity:.28 },
-  led:     { color:'#ffffff', metalness:.1,  roughness:.45 },   // per-instance color (black → gradient)
-  ledcab:  { color:'#333333', metalness:.4,  roughness:.6 },
-  concrete:{ color:'#a89f93', metalness:0,   roughness:.95, wet:'#5f5a54' },
-  stainless:{color:'#cfd2d6', metalness:.95, roughness:.22 },
-  castiron:{ color:'#3a3634', metalness:.55, roughness:.7 },
-  floor:   { color:'#d0d1d1', metalness:.1,  roughness:.7 },
+  'A82 Steel - Red Oxide Primer':        { color:'#6b291a', metalness:.3,  roughness:.7 },
+  'A82 Galvanized Steel':                { color:'#a8adb2', metalness:.7,  roughness:.42 },
+  'A82 Zinc Fasteners':                  { color:'#66696e', metalness:.8,  roughness:.4 },
+  'A82 Aluminum Panel - Clear Anodized': { color:'#d1d6de', metalness:.6,  roughness:.32 },
+  'A82 Gypsum Backer Board':             { color:'#d4d4cc', metalness:0,   roughness:.9 },
+  'A82 Gypsum Drywall - White':          { color:'#edede8', metalness:0,   roughness:.9 },
+  'A82 Weather Barrier - Black':         { color:'#141414', metalness:0,   roughness:.75 },
+  'A82 Mineral Wool Batt v2':            { color:'#e5d69e', metalness:0,   roughness:.97 },
+  'A82 SPF Lumber v2':                   { color:'#db944d', metalness:0,   roughness:.85 },
+  'A82 Access Floor Panel':              { color:'#b2b2ad', metalness:.1,  roughness:.7 },
+  'A82 Linoleum':                        { color:'#4d6657', metalness:0,   roughness:.6 },
+  'A82 Concrete':                        { color:'#999690', metalness:0,   roughness:.95 },
+  'Glass':                               { color:'#d3e8f3', metalness:0,   roughness:.05, opacity:.28 },
+  'wood':                                { color:'#cdb38b', metalness:0,   roughness:.8 },
+  'Metal [imported]':                    { color:'#828282', metalness:.6,  roughness:.45 },
+  'Plaster (1)':                         { color:'#5c5c5c', metalness:.1,  roughness:.5 },
+  'Plaster (2)':                         { color:'#d8d8d8', metalness:.5,  roughness:.4 },
+  'Plaster (3)':                         { color:'#dfcdb4', metalness:0,   roughness:.9 },
+  'Plaster (4)':                         { color:'#1a1a1a', metalness:.3,  roughness:.6 },
+  'Metal':                               { color:'#9e837b', metalness:.6,  roughness:.45 },
+  'Default':                             { color:'#d8d8d8', metalness:.2,  roughness:.7 },
 };
-const MAT_RULES = [
-  [/Glass|IGU/, 'glass'],
-  [/Display Modules/, 'led'],
-  [/LED Cabinets/, 'ledcab'],
-  [/Painted Black|Air and Water Barrier|Membrane/, 'black'],
-  [/Isolator|EPDM|Gasket/, 'rubber'],
-  [/Batt|Rigid Insulation|Pipe Insulation/, 'pink'],
-  [/Gypsum/, 'drywall'],
-  [/Cement Board/, 'cement'],
-  [/Concrete/, 'concrete'],
-  [/Stainless/, 'stainless'],
-  [/Cast Iron|Strainer|Overflow Drain/, 'castiron'],
-  [/Access Floor Panels/, 'floor'],
-  [/Rail|Clip|Rivet|Screw|Bolt|Fastener|Stud|Anchor|Standoff|Pedestal|Deck|Mesh|Sub-Girt|Lock|Bracket|Knife Plate|Cleat|Slip|Pan|Backing Plate|LED Support Frame|Stiffener|Pressure Plate/, 'metal'],
-  [/Aluminum|Panel|Frame(s)? *$|Window Frames|Mullion|Transom|Cap|Snap Cover|Sill|Jamb|Flashing|Base Shoe|Upstand/, 'alum'],
-  [/W\d|HSS|Truss|Rib|Girt|Rafter|Gusset|Bearing Plate|Fill Plate|Ledge|Corner Frame|Hanger|Girder|Beam|Tube/, 'steel'],
-  [/.*/, 'metal'],
-];
+// Each Rhino layer of CHUNK ANIMATION.obj → [stage, name shown in the caption and its callout]
+const LAYER_NAMES = {
+  'Structure_Extruded Primary': ['00 Structure', 'Primary shell columns'],
+  'Structure_Extruded secondary': ['00 Structure', 'Secondary shell members'],
+  'Structure_Extruded truss I_beam_40_x12_': ['00 Structure', 'Truss chords, W40'],
+  'Structure_Extruded truss I_beam_40_x12_ vertical': ['00 Structure', 'Truss verticals, W40'],
+  'Structure_Extruded truss I_beam_40_x12_ oblique': ['00 Structure', 'Truss diagonals, W40'],
+  'Structure_Extruded truss I_beam_20_x10_': ['00 Structure', 'Truss members, W21'],
+  'Structure_Extruded truss I_beam_10_x8_': ['00 Structure', 'Truss sub-members, W10'],
+  'Structure_Extruded floor_slab_I_beams_20_x10_': ['00 Structure', 'Floor beams, W21'],
+  'Structure_Extruded glulam_timber_dome_beams 51_8_x18__main': ['00 Structure', 'Glulam ribs'],
+  'Structure_Extruded glulam_timber_dome_beams hoop': ['00 Structure', 'Glulam hoops'],
+  'Structure_Extruded skylight': ['00 Structure', 'Skylight mullions'],
+  'Structure_Extruded skylight sub': ['00 Structure', 'Skylight sub-mullions'],
+  'new_layers floorplates metal_deck': ['00 Structure', 'Metal deck'],
+  'new_layers floorplates concrete_slab': ['00 Structure', 'Concrete slab'],
+  'new_layers floorplates Deck_Edge_Closure__16ga_': ['00 Structure', 'Deck edge closure, 16 ga'],
+  'new_layers floorplates raised_floor_cavity': ['10 Floors', 'Raised-floor cavity'],
+  'new_layers floorplates Raised_floor_panels': ['10 Floors', 'Raised access floor panels'],
+  'new_layers floorplates finished_floor': ['10 Floors', 'Linoleum finish floor'],
+  'new_layers floorplates Floor_Edge_Trim__Alum_L_': ['10 Floors', 'Floor edge trim, aluminum angle'],
+  'new_layers Exterior_Wall Exterior_Plates': ['20 Exterior Framing', 'Top and bottom plates'],
+  'new_layers Exterior_Wall Exterior_Studs_2x6__Vertical_16in_': ['20 Exterior Framing', 'Studs, 2×6 at 16 in'],
+  'new_layers Exterior_Wall Exterior_Blocking__48in_': ['20 Exterior Framing', 'Blocking at 48 in'],
+  'new_layers Exterior_Wall Exterior_Stud_to_Structure_Brackets': ['20 Exterior Framing', 'Stud-to-structure brackets'],
+  'new_layers Exterior_Wall Exterior_Bracket_Screws': ['20 Exterior Framing', 'Bracket screws'],
+  'new_layers Exterior_Wall Exterior_Batt_Insulation__6in_Mineral_Wool_': ['30 Exterior Envelope', 'Batt insulation, 6 in mineral wool'],
+  'new_layers Exterior_Wall Exterior_Backer_Board__5_8_Gypsum_': ['30 Exterior Envelope', 'Backer board, ⅝ in gypsum'],
+  'new_layers Exterior_Wall Weather_Barrier__1mm__Black_': ['30 Exterior Envelope', 'Weather barrier, 1 mm black'],
+  'new_layers Exterior_Wall Exterior_Hat_Channels': ['30 Exterior Envelope', 'Hat channels'],
+  'new_layers Exterior_Wall Aluminum_Panel_Layer__1_8__to_panelize_': ['30 Exterior Envelope', 'Aluminum panels, ⅛ in'],
+  'new_layers Interior_Wall Interior_Plates__Top___Bottom_': ['40 Interior Walls', 'Top and bottom plates'],
+  'new_layers Interior_Wall Interior_Studs_2x6__Vertical_16in_': ['40 Interior Walls', 'Studs, 2×6 at 16 in'],
+  'new_layers Interior_Wall Interior_Blocking__48in_': ['40 Interior Walls', 'Blocking at 48 in'],
+  'new_layers Interior_Wall Interior_Stud_to_Structure_Brackets': ['40 Interior Walls', 'Stud-to-structure brackets'],
+  'new_layers Interior_Wall Interior_Bracket_Screws': ['40 Interior Walls', 'Bracket screws'],
+  'new_layers Interior_Wall Interior_Batt_Insulation__6in_Mineral_Wool_': ['40 Interior Walls', 'Batt insulation, 6 in mineral wool'],
+  'new_layers Interior_Wall Interior_Backer_Board__5_8_Gypsum_': ['40 Interior Walls', 'Backer board, ⅝ in gypsum'],
+  'new_layers Interior_Wall Interior_Hat_Channels': ['40 Interior Walls', 'Hat channels'],
+  'new_layers Interior_Wall Interior_Gypsum_Drywall__1_2_': ['40 Interior Walls', 'Gypsum drywall, ½ in'],
+  'new_layers mullions': ['50 Glazing', 'Mullions'],
+  'new_layers glass': ['50 Glazing', 'Glass'],
+  'new_layers cement_board': ['60 LED Wall', 'Cement board backing'],
+  'new_layers drywall': ['60 LED Wall', 'Drywall backing'],
+  'new_layers Rails': ['60 LED Wall', 'Mounting rails'],
+  'new_layers Cabinets': ['60 LED Wall', 'LED cabinets'],
+  'new_layers panels': ['60 LED Wall', 'LED display modules'],
+};
+const STATIC_PREFIX = '00 Structure'; // in place from the first frame, as the structural sequence leaves it
 
 // Methods: drop (from above), rise (Explosion A, from below), explode (Explosion B, spherical),
 // fade (in place), grow (clip plane rising in Z), sweep (clip plane along X).
 // Each layer entry: 'Component' or {c:'Component', method, dist, w (relative duration weight), sort:'z+'|'z-'|'x+'|'x-', cure, axis}
 const PHASES = [
- { prefix:'10 Primary Structure', label:'Primary Structure', t:[0.0, 3.2], method:'drop', dist:45, layers:[
-   'Truss Bottom Chords (HSS 18x18)','Truss Top Chords (HSS 18x18)','Truss Diagonals (HSS 14x14)','Truss Gusset Plates',
-   'Floor Truss Chords (HSS 4x4) (Mezzanine)','Floor Truss Webs (HSS 3x3) (Mezzanine)','Floor Truss Gusset Plates (Mezzanine)',
-   'Floor Girders (W21)','Floor Beams (W21)','Floor Edge Ring Beams (W21)',
-   'Floor Beam Shear Tabs','Floor Beam Connection Bolts']},
- { prefix:'20 Floor Slabs', label:'Floor Slabs', t:[2.8, 5.3], method:'drop', dist:14, layers:[
-   'Composite Metal Floor Deck (Truss Level)','Composite Deck Shear Studs','Slab Edge Pour Stops (Truss Level)','Pour Stop Expansion Anchors','Floor Slab Wire Mesh (Truss Level)',
-   {c:'Concrete Floor Topping (Truss Level)', method:'sweep', cure:true, w:1.4},
-   'Composite Metal Floor Deck (Mezzanine)','Slab Edge Pour Stops (Mezzanine)','Floor Slab Wire Mesh (Mezzanine)',
-   {c:'Concrete Floor Topping (Mezzanine)', method:'sweep', cure:true, w:1.4},
-   'Composite Metal Floor Deck','Slab Edge Pour Stops','Floor Slab Wire Mesh',
-   {c:'Concrete Floor Topping and Curbs', method:'sweep', cure:true, w:1.4}]},
- { prefix:'30 Shell Framing', label:'Shell Framing', t:[5.0, 8.7], method:'drop', dist:40, layers:[
-   'Outer Wall Ribs (W18)','Wall Base Corner Frames (W6)','Corner Frame Hangers (L3x3)','Corner Frame Slip Connections','Outer Wall Top Ribs (W12)',
-   'Inner Shell Ribs (W18)','Inner Shell Branch Ribs (Built-Up Plate)','Second Facade Ribs (HSS 8x8)','Second Facade Girts (HSS 4x4)',
-   'Roof Ledge Beams (W8X31)','Roof Ledge Angles (L4x4)','Ledge Fill Plates','Roof Glazing Steel Rafters (HSS 8x4)','Sloped Glazing Steel Tubes',
-   'Rafter Bearing Plates','Gutter Pan Support Brackets',{c:'Rainscreen Standoffs', method:'explode', dist:12}]},
- { prefix:'40 Soffits', label:'Soffits', t:[8.4, 10.3], method:'rise', dist:14, layers:[
-   'Soffit Sub-Girts','Soffit Sub-Girt Clip Angles','Soffit Sub-Girt Bolts','Soffit Hanger Rails','Soffit Hanger Rails (Mezzanine)','Truss Soffit Hanger Rails',
-   'Soffit Aluminum Brackets','Soffit Thermal Isolator Pads','Truss Soffit Isolator Pads','Truss Soffit Clip Brackets','Soffit Bracket Screws',
-   'Soffit Hook Clips','Soffit Slide Clips','Soffit Panels','Soffit Panels (Mezzanine)','Truss Soffit Panels','Soffit Clip Rivets']},
- { prefix:'50 Exterior Wall', label:'Exterior Wall', t:[10.0, 16.6], method:'explode', dist:22, layers:[
-   'Outer Wall Cement Board Sheathing','Outer Wall Sheathing Fasteners','Outer Wall Air and Water Barrier','Outer Wall Batt Insulation',
-   {c:'Outer Wall Bracket Isolator Pads', w:1.6},{c:'Outer Wall Rail Brackets', w:1.6},{c:'Outer Wall Panel Hanger Rails', method:'grow', w:1.6},
-   {c:'Outer Wall Panel Hook Clips', w:1.6},{c:'Outer Wall Panel Slide Clips', w:1.6},{c:'Outer Wall Panel Stiffeners', w:1.6},
-   {c:'Outer Wall Aluminum Panels', w:2.2},{c:'Outer Wall Clip Rivets and Screws', w:1.6},
-   'Bent Corner Panels','Soffit Corner Panels','Fin Interior Aluminum Panels',
-   'Inner Shell Cement Board Sheathing','Inner Shell Air and Water Barrier','Inner Shell Batt Insulation','Inner Shell Bracket Isolator Pads',
-   'Inner Shell Rail Brackets',{c:'Inner Shell Panel Hanger Rails', method:'grow'},'Inner Shell Panel Hook Clips','Inner Shell Panel Slide Clips',
-   'Inner Shell Aluminum Panels','Inner Shell Clip Rivets and Screws','Inner Shell Opening Closure Panels',
-   'Second Facade Inner Aluminum Panels','Second Facade Outer Aluminum Panels']},
- { prefix:'60 Interior Floors', label:'Interior Floors', t:[16.3, 18.2], method:'drop', dist:8, layers:[
-   'Access Floor Pedestals (Truss Level)','Raised Access Floor Panels (Truss Level)',
-   {c:'Floor Waterproofing Membrane (Mezzanine)', method:'fade'},'Floor Rigid Insulation (Mezzanine)','Floor Cement Board Backing (Mezzanine)','Access Floor Pedestals (Mezzanine)','Raised Access Floor Panels (Mezzanine)',
-   {c:'Floor Waterproofing Membrane', method:'fade'},'Floor Rigid Insulation','Floor Cement Board Backing','Access Floor Pedestals','Raised Access Floor Panels']},
- { prefix:'65 Interior Walls', label:'Interior Walls', t:[17.9, 19.8], method:'rise', dist:10, layers:[
-   'Outer Wall Interior Batt Insulation','Outer Wall Interior Cement Board','Outer Wall Gypsum Board',
-   'Inner Shell Interior Batt Insulation','Inner Shell Interior Cement Board','Inner Shell Gypsum Board']},
- { prefix:'70 LED Wall', label:'LED Wall', t:[19.5, 22.6], method:'explode', dist:16, layers:[
-   'LED Frame Knife Plate Anchors','LED Support Frame (HSS 4x4)','LED Wall Backing Batt Insulation','LED Wall Backing Board (Painted Black)',
-   'LED Standoff Arms',{c:'LED Mounting Rails (HSS 2x2)', method:'grow'},'LED Mounting Brackets (L2x2)',{c:'LED Cabinets', w:1.5},'LED Cabinet Locks']},
- { prefix:'80 Roof Drainage', label:'Roof Drainage', t:[22.4, 24.3], method:'drop', dist:10, layers:[
-   'Gutter Support Pans','Gutter Backing Plates','Gutter Rigid Insulation',{c:'Gutter Self-Healing Membrane', method:'fade'},'Gutter Liner Cleats',
-   'Gutter Liners (Stainless)','Gutter Flashing Upstands','Gutter Outlets (Stainless)','Outlet Dome Strainers','Overflow Drains',
-   'Rain Leaders (Cast Iron)','Rain Leader Pipe Insulation']},
- { prefix:'55 Glazing', label:'Glazing', t:[24.0, 26.3], method:'drop', dist:12, layers:[
-   'Sloped Glazing Sill Flashing','Sloped Glazing Sills','Sloped Glazing Mullions','Sloped Glazing Transoms','Sloped Glazing Thermal Isolators',
-   {c:'Sloped Glazing EPDM Gaskets', method:'fade'},'Sloped Glazing IGUs','Sloped Glazing Pressure Plates','Sloped Glazing Snap Covers','Sloped Glazing Sill Caps',
-   'Roof Glazing Mullions','Roof Glazing Transoms','Roof Glazing IGUs',
-   'Wall Window Frames','Wall Window Glass','Wall Window Jamb Closures','Mezzanine Guard Base Shoe','Mezzanine Guard Glass']},
- { prefix:'70 LED Wall', label:'LED Display Modules', t:[26.0, 27.9], method:'explode', dist:8, layers:[
-   {c:'LED Display Modules', travel:0.6}]},
+ { prefix:'10 Floors', label:'Floor Build-Up', t:[1.2, 4.8], method:'drop', dist:8, layers:[
+   {c:'Raised-floor cavity', method:'fade'},'Raised access floor panels','Linoleum finish floor','Floor edge trim, aluminum angle']},
+ { prefix:'20 Exterior Framing', label:'Exterior Wall Framing', t:[4.6, 9.4], method:'drop', dist:14, layers:[
+   'Top and bottom plates',{c:'Studs, 2×6 at 16 in', w:1.6},'Blocking at 48 in',{c:'Stud-to-structure brackets', method:'explode', dist:6},{c:'Bracket screws', method:'explode', dist:4}]},
+ { prefix:'30 Exterior Envelope', label:'Exterior Envelope', t:[9.2, 15.6], method:'explode', dist:16, layers:[
+   {c:'Batt insulation, 6 in mineral wool', w:1.3},{c:'Backer board, ⅝ in gypsum', method:'grow'},{c:'Weather barrier, 1 mm black', method:'grow'},
+   {c:'Hat channels', w:1.4},{c:'Aluminum panels, ⅛ in', method:'grow', w:1.4}]},
+ { prefix:'40 Interior Walls', label:'Interior Walls', t:[15.4, 21.6], method:'rise', dist:10, layers:[
+   'Top and bottom plates',{c:'Studs, 2×6 at 16 in', w:1.4},'Blocking at 48 in',{c:'Stud-to-structure brackets', method:'explode', dist:5},{c:'Bracket screws', method:'explode', dist:4},
+   'Batt insulation, 6 in mineral wool',{c:'Backer board, ⅝ in gypsum', method:'grow'},'Hat channels',{c:'Gypsum drywall, ½ in', method:'grow'}]},
+ { prefix:'50 Glazing', label:'Glazing', t:[21.4, 24.0], method:'drop', dist:12, layers:['Mullions','Glass']},
+ { prefix:'60 LED Wall', label:'LED Wall', t:[23.8, 29.4], method:'explode', dist:10, layers:[
+   {c:'Cement board backing', method:'grow'},{c:'Drywall backing', method:'grow'},'Mounting rails',{c:'LED cabinets', w:1.2},{c:'LED display modules', w:2.2, travel:0.6}]},
 ];
-// LED colour reveal across the wall (per instance)
-const REVEAL = { layer:'70 LED Wall::LED Display Modules', t:[27.0, 28.8], colors:['#1d3bff','#8a2be2','#ff2a2a'], glow:1.4, sweep:0.55 };
+// LED colour reveal across the wall (per piece)
+const REVEAL = { layer:'60 LED Wall::LED display modules', t:[29.0, 30.8], colors:['#1d3bff','#8a2be2','#ff2a2a'], glow:1.4, sweep:0.55 };
 
-// Camera push-ins. Window = from the start of `from` (minus padIn) to the end of `to` (plus padOut).
-// focus: 'hero' = Rhino Y −50…−42.2, Z 62…66 strip; 'roof' = glass roof at the front section.
-const PUSH = [
-  { name:'hero', from:'50 Exterior Wall::Outer Wall Bracket Isolator Pads', to:'50 Exterior Wall::Outer Wall Clip Rivets and Screws',
-    padIn:0.9, padOut:0.5, az:-62, el:12, dist:26, tagRadius:14 },
-  { name:'roof', from:'80 Roof Drainage::Gutter Support Pans', to:'55 Glazing::Roof Glazing IGUs',
-    padIn:0.9, padOut:0.4, az:-75, el:24, dist:48, tagRadius:22 },
-];
+// Camera push-ins (none in this sequence: the callouts name each layer instead).
+const PUSH = [];
 // Optional automatic ghosting (e.g. while interior layers arrive). Off by default; the front section is open.
 const GHOST_WINDOWS = [
   // { match:/^50 Exterior Wall::(Outer Wall|Second Facade|Bent|Soffit Corner|Fin)/, t:[16.0, 22.8], alpha:0.15 },
 ];
-const CUTAWAY_MATCH = /^50 Exterior Wall::(Outer Wall|Second Facade|Bent|Soffit Corner|Fin)|^30 Shell Framing::(Outer Wall|Second Facade)/;
+const CUTAWAY_MATCH = /^30 Exterior Envelope::(Aluminum panels|Hat channels|Weather barrier)/;
 
 /* ===================================================================== */
 
@@ -302,16 +293,9 @@ function patchMaterial(mat, U, depth) {
 }
 
 // ---------- data loading ----------
-async function unpack(name) {
-  const b64 = window.CHUNK_DATA && window.CHUNK_DATA[name];
-  if (!b64) throw new Error('Missing ' + name + ' in chunk_data.js');
-  const res = await fetch('data:application/octet-stream;base64,' + b64);
-  const buf = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  window.CHUNK_DATA[name] = null; // free the string
-  return buf;
-}
-const loader = new GLTFLoader();
-const parseGLB = buf => new Promise((ok, err) => loader.parse(buf, '', ok, err));
+// chunk.bin.gz (built from CHUNK ANIMATION.obj by build/chunk-convert.mjs): one simplified mesh per Rhino
+// layer, each OBJ object a piece. Layout: [u32 metaLength][meta JSON][pad] then per layer, 4-byte aligned:
+// positions u16×3 over the model box, normals i8×4, piece number u16 per vertex, indices u32.
 const setProgress = (txt, f) => { $('loadtxt').textContent = txt; $('loadbar').firstChild.style.width = (f * 100).toFixed(0) + '%'; };
 
 const LAYERS = new Map();   // full name → layer
@@ -319,7 +303,6 @@ function getLayer(name) {
   if (!LAYERS.has(name)) LAYERS.set(name, { name, parts: [], pieces: [], step: null, bbox: new THREE.Box3() });
   return LAYERS.get(name);
 }
-function matKeyFor(name) { const c = comp(name); for (const [re, k] of MAT_RULES) if (re.test(c)) return k; return 'metal'; }
 
 function makePart(layer, mesh, n, centers) {
   const W = Math.min(n, 1024), H = Math.ceil(n / W);
@@ -327,9 +310,9 @@ function makePart(layer, mesh, n, centers) {
   const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.FloatType);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.needsUpdate = true;
   const U = { uState: { value: tex }, uStateW: { value: W }, uLayerAlpha: { value: 1 }, uGrow: { value: new THREE.Vector4(0, 0, 0, 1) }, uGlow: { value: 0 } };
-  const mk = matKeyFor(layer.name), spec = MATS[mk];
-  const mat = new THREE.MeshStandardMaterial({ color: spec.color, metalness: spec.metalness, roughness: spec.roughness, side: THREE.DoubleSide });
-  mat.defines = {}; if (!mesh.isInstancedMesh) mat.defines.PIECE_ATTR = ''; if (mk === 'led') mat.defines.LED = '';
+  const mk = layer.mat || 'Default', spec = MATS[mk] || MATS.Default, led = layer.name === REVEAL.layer;
+  const mat = new THREE.MeshStandardMaterial({ color: led ? '#ffffff' : spec.color, metalness: spec.metalness, roughness: spec.roughness, side: THREE.DoubleSide, vertexColors: led });
+  mat.defines = {}; if (!mesh.isInstancedMesh) mat.defines.PIECE_ATTR = ''; if (led) mat.defines.LED = '';
   if (spec.opacity != null) { mat.opacity = spec.opacity; mat.transparent = true; mat.depthWrite = false; }
   patchMaterial(mat, U, false);
   const dmat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -349,92 +332,54 @@ function makePart(layer, mesh, n, centers) {
   return part;
 }
 
-function mergeLayer(name, meshes) {
-  let nv = 0, ni = 0;
-  for (const m of meshes) { const g = m.geometry; nv += g.attributes.position.count; ni += g.index ? g.index.count : g.attributes.position.count; }
-  const pos = new Float32Array(nv * 3), piece = new Float32Array(nv), idx = new Uint32Array(ni), centers = new Float32Array(meshes.length * 3);
-  let vo = 0, io = 0;
-  meshes.forEach((m, k) => {
-    const g = m.geometry, p = g.attributes.position, e = m.matrixWorld.elements;
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i), o = (vo + i) * 3;
-      pos[o] = e[0] * x + e[4] * y + e[8] * z + e[12];
-      pos[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
-      pos[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
-      piece[vo + i] = k;
-    }
-    if (g.index) { const ix = g.index; for (let i = 0; i < ix.count; i++) idx[io + i] = ix.getX(i) + vo; io += ix.count; }
-    else { for (let i = 0; i < p.count; i++) idx[io + i] = vo + i; io += p.count; }
-    centers[k * 3] = e[12]; centers[k * 3 + 1] = e[13]; centers[k * 3 + 2] = e[14];
-    vo += p.count; g.dispose();
-  });
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('aPiece', new THREE.BufferAttribute(piece, 1));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
-  geo.computeVertexNormals(); geo.computeBoundingBox();
-  const layer = getLayer(name);
-  makePart(layer, new THREE.Mesh(geo), meshes.length, centers);
-  layer.bbox.union(geo.boundingBox);
-  layer.geoBox = (layer.geoBox || new THREE.Box3()).union(geo.boundingBox);
-}
-
-// the model ships as one large script; fetch it with a progress bar, then run it
-async function loadData() {
-  if (window.CHUNK_DATA) return;
-  const tag = (src) => new Promise((ok, err) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => err(new Error('Could not load the model (chunk_data.js)')); document.head.appendChild(s); });
-  let res = null;
-  try { res = await fetch('chunk_data.js'); } catch (e) { /* opened from disk: no fetch, plain script tag instead */ }
-  if (!res || !res.ok) { setProgress('Downloading model…', 0.3); return tag('chunk_data.js'); }
+async function loadAll() {
+  let res;
+  try { res = await fetch('chunk.bin.gz'); } catch (e) { throw new Error('Could not fetch chunk.bin.gz (open the page from a web server, not from disk)'); }
+  if (!res.ok) throw new Error('chunk.bin.gz: ' + res.status);
   const total = +res.headers.get('content-length') || 0, rd = res.body.getReader(), parts = [];
   let got = 0;
   for (;;) {
     const { done, value } = await rd.read(); if (done) break;
     parts.push(value); got += value.length;
-    setProgress(`Downloading model… ${(got / 1e6).toFixed(0)} MB`, total ? 0.6 * got / total : 0);
+    setProgress(`Downloading model… ${(got / 1e6).toFixed(1)} MB`, total ? 0.7 * got / total : 0.3);
   }
-  setProgress('Unpacking model…', 0.6);
-  const url = URL.createObjectURL(new Blob(parts, { type: 'text/javascript' }));
-  parts.length = 0;
-  await tag(url);
-  URL.revokeObjectURL(url);
-}
-async function loadAll() {
-  await loadData();
-  const glbs = [10, 20, 30, 40, 50, 55, 60, 65, 70, 80].map(p => `phase_${p}.glb`);
-  const total = glbs.length + 2; let done = 0;
-  for (const f of glbs) {
-    setProgress('Building ' + f.replace('.glb', '').replace('_', ' ') + '…', 0.6 + 0.4 * done / total);
-    const gltf = await parseGLB(await unpack(f));
-    gltf.scene.updateMatrixWorld(true);
-    const byLayer = new Map();
-    gltf.scene.traverse(o => { if (o.isMesh) { const L = o.userData.layer || o.parent?.userData?.layer; if (!L) return; if (!byLayer.has(L)) byLayer.set(L, []); byLayer.get(L).push(o); } });
-    for (const [L, ms] of byLayer) mergeLayer(L, ms);
-    ++done; await new Promise(r => setTimeout(r));
-  }
-  setProgress('Placing instances…', 0.6 + 0.4 * done / total);
-  const protos = await parseGLB(await unpack('protos.glb'));
-  protos.scene.updateMatrixWorld(true);
-  const protoMap = new Map();
-  protos.scene.traverse(o => { if (o.isMesh) { const d = o.userData.def || o.parent?.userData?.def; if (d) { o.geometry.computeVertexNormals(); protoMap.set(d, { geo: o.geometry, M: o.matrixWorld.clone() }); } } });
-  const inst = JSON.parse(new TextDecoder().decode(await unpack('instances.json')));
-  const groups = new Map();
-  for (const it of inst.instances) { const k = it.layer + '|' + it.def; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
-  const M = new THREE.Matrix4();
-  for (const [k, list] of groups) {
-    const [L, def] = k.split('|'); const pr = protoMap.get(def);
-    if (!pr) { console.warn('No proto for', def); continue; }
-    const im = new THREE.InstancedMesh(pr.geo, null, list.length);
-    const centers = new Float32Array(list.length * 3);
-    list.forEach((it, i) => {
-      M.set(...it.m).multiply(pr.M); im.setMatrixAt(i, M);
-      centers[i * 3] = M.elements[12]; centers[i * 3 + 1] = M.elements[13]; centers[i * 3 + 2] = M.elements[14];
-    });
-    if (matKeyFor(L) === 'led') { for (let i = 0; i < list.length; i++) im.setColorAt(i, new THREE.Color(0.02, 0.02, 0.02)); }
-    im.instanceMatrix.needsUpdate = true;
-    const layer = getLayer(L);
-    makePart(layer, im, list.length, centers);
-  }
+  setProgress('Unpacking model…', 0.72);
+  // GitHub Pages may already have undone the gzip in transit; only inflate when the gzip magic is still there
+  let blob = new Blob(parts); parts.length = 0;
+  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  const buf = head[0] === 0x1f && head[1] === 0x8b ? await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : await blob.arrayBuffer();
+  blob = null;
+  const ml = new DataView(buf).getUint32(0, true);
+  const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, ml)));
+  const base = 4 + ml + ((4 - ((4 + ml) % 4)) % 4);
+  const { min, max } = meta.box, span = [0, 1, 2].map(a => (max[a] - min[a]) / 65535);
+  RECENTER = [0, 1, 2].map(a => -(min[a] + max[a]) / 2); RECENTER[2] = -min[2];
+  root.position.set(...RECENTER); scene.updateMatrixWorld(true);
+  meta.layers.forEach((Lm, k) => {
+    const nm = LAYER_NAMES[Lm.name];
+    if (!nm) { console.warn('Layer with no name in LAYER_NAMES (skipped):', Lm.name); return; }
+    const q = new Uint16Array(buf, base + Lm.o.pos, Lm.nv * 3), pos = new Float32Array(Lm.nv * 3);
+    for (let i = 0; i < q.length; i += 3) { pos[i] = min[0] + q[i] * span[0]; pos[i + 1] = min[1] + q[i + 1] * span[1]; pos[i + 2] = min[2] + q[i + 2] * span[2]; }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(new Int8Array(buf, base + Lm.o.nrm, Lm.nv * 4), 4), 3, 0, true));
+    const pc = new Uint16Array(buf, base + Lm.o.pc, Lm.nv);
+    geo.setAttribute('aPiece', new THREE.BufferAttribute(Float32Array.from(pc), 1));
+    geo.setIndex(new THREE.BufferAttribute(new Uint32Array(buf, base + Lm.o.idx, Lm.ni), 1));
+    geo.computeBoundingBox();
+    const name = nm[0] + '::' + nm[1], layer = getLayer(name);
+    layer.mat = Lm.mat;
+    const n = Lm.pieces.length, centers = new Float32Array(n * 3);
+    Lm.pieces.forEach((p, i) => { centers[i * 3] = p.c[0]; centers[i * 3 + 1] = p.c[1]; centers[i * 3 + 2] = p.c[2]; });
+    if (name === REVEAL.layer) { // per-piece colour for the LED reveal: vertex ranges per piece
+      const col = new Float32Array(Lm.nv * 3).fill(0.02); geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      layer.ranges = new Uint32Array(n * 2); for (let i = 0; i < Lm.nv; i++) { const p = pc[i]; if (!layer.ranges[p * 2 + 1]) layer.ranges[p * 2] = i; layer.ranges[p * 2 + 1]++; }
+    }
+    makePart(layer, new THREE.Mesh(geo), n, centers);
+    layer.bbox.union(geo.boundingBox);
+    layer.geoBox = (layer.geoBox || new THREE.Box3()).union(geo.boundingBox);
+    setProgress('Building layers…', 0.72 + 0.28 * k / meta.layers.length);
+  });
   setProgress('Building timeline…', 1);
 }
 
@@ -495,6 +440,12 @@ function buildTimeline() {
     });
     ph.steps = STEPS.filter(st => st.phase === pi);
   });
+  // the structure stands from the first frame, as the structural sequence leaves it
+  for (const [n, layer] of LAYERS) if (n.startsWith(STATIC_PREFIX + '::')) {
+    const step = { layer, phase: -1, start: -2, dur: 1, end: -1, method: 'fade', dist: 0, cure: false, travel: 0.5, sort: 'z+', static: true };
+    for (const p of layer.pieces) { p.t0 = -2; p.d = [0, 0, 0]; }
+    layer.step = step; STEPS.unshift(step); used.add(n);
+  }
   for (const n of LAYERS.keys()) if (!used.has(n)) console.warn('Layer not in timeline (hidden):', n);
 
   // phase camera keys
@@ -504,8 +455,8 @@ function buildTimeline() {
   PHASES.forEach(ph => {
     const box = new THREE.Box3(); ph.steps.forEach(st => box.union(st.layer.bbox));
     if (box.isEmpty()) box.copy(MODEL_BOX);
-    const c = box.getCenter(new THREE.Vector3()).lerp(MODEL_C, 0.25);
-    ph.cam = { t: ph.t[0], target: c, dist: THREE.MathUtils.clamp(fit(box), modelFit * 0.45, modelFit), el: ph.el ?? ORBIT.el };
+    const c = box.getCenter(new THREE.Vector3()).lerp(MODEL_C, 0.4);
+    ph.cam = { t: ph.t[0], target: c, dist: THREE.MathUtils.clamp(fit(box), modelFit * 0.65, modelFit), el: ph.el ?? ORBIT.el };
   });
   CAM_END = { t: END_T - 2.4, target: MODEL_C.clone(), dist: modelFit, el: ORBIT.el };
 
@@ -595,16 +546,17 @@ function applyTime(t, force) {
       RL.cols = REVEAL.colors.map(c => new THREE.Color(c));
     }
     const [r0, r1] = REVEAL.t, tmp = new THREE.Color(), off = new THREE.Color(0.02, 0.02, 0.02);
-    const key = Math.round(t * 1000);
+    const key = Math.round(Math.min(r1 + 0.01, Math.max(r0 - 0.01, t)) * 1000); // nothing to update outside the reveal
     if (RL.lastKey !== key) {
       RL.lastKey = key;
       for (const p of RL.pieces) {
         const g = p.g, cs = RL.cols, seg = g * (cs.length - 1), i = Math.min(cs.length - 2, Math.floor(seg));
         tmp.copy(cs[i]).lerp(cs[i + 1], seg - i);
         const w = smooth((t - lerp(r0, r1 - (r1 - r0) * (1 - REVEAL.sweep), g)) / ((r1 - r0) * (1 - REVEAL.sweep)));
-        p.part.mesh.setColorAt(p.i, off.clone().lerp(tmp, w));
+        const c = off.clone().lerp(tmp, w), col = p.part.mesh.geometry.attributes.color, a = RL.ranges[p.i * 2], b = a + RL.ranges[p.i * 2 + 1];
+        for (let v = a; v < b; v++) col.setXYZ(v, c.r, c.g, c.b);
       }
-      for (const part of RL.parts) { if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true; part.U.uGlow.value = REVEAL.glow; }
+      for (const part of RL.parts) { part.mesh.geometry.attributes.color.needsUpdate = true; part.U.uGlow.value = REVEAL.glow; }
     }
   }
   renderer.shadowMap.needsUpdate = true;
@@ -700,37 +652,45 @@ function drawScreenHUD(ctx, W, H, t) {
   ctx.clearRect(0, 0, W, H);
   if (tagsOn) drawTags(ctx, W, H, t, H / 1080);
 }
+// Callouts: every layer gets one while it arrives, a tag with a swatch of its material and a leader line to
+// the piece arriving nearest the middle of the arrivals. The four newest show; each fades in and out.
+const tagV = new THREE.Vector3();
+function tagAnchor(st, t) {
+  const ps = st.layer.pieces; let arr = ps.filter(p => t >= p.t0 && t <= p.t0 + st.travel + 0.4);
+  if (!arr.length) arr = ps;
+  let cx = 0, cy = 0, cz = 0; for (const p of arr) { cx += p.c[0]; cy += p.c[1]; cz += p.c[2]; }
+  cx /= arr.length; cy /= arr.length; cz /= arr.length;
+  let best = arr[0], bd = Infinity; for (const p of arr) { const d = (p.c[0] - cx) ** 2 + (p.c[1] - cy) ** 2 + (p.c[2] - cz) ** 2; if (d < bd) { bd = d; best = p; } }
+  return best.c;
+}
 function drawTags(ctx, W, H, t, s) {
-  for (const p of PUSH) {
-    if (p.off) continue;
-    const vis = Math.min(smooth((t - p.t0 - 0.6) / 0.3), 1 - smooth((t - p.t1 - 0.1) / 0.3));
-    if (vis <= 0) continue;
-    const items = [];
-    for (const tg of p.tags) {
-      if (t < tg.tOn) continue;
-      const v = toThree(tg.piece.c).project(camera);
-      if (v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) continue;
-      items.push({ tg, ax: (v.x + 1) / 2 * W, ay: (1 - v.y) / 2 * H, a: vis * smooth((t - tg.tOn) / 0.25) });
-    }
-    const cols = { L: items.filter(i => i.ax < W / 2), R: items.filter(i => i.ax >= W / 2) };
-    ctx.font = `${17 * s}px ${FONT}`;
-    for (const side of ['L', 'R']) {
-      const list = cols[side].sort((a, b) => a.ay - b.ay), gap = 34 * s, top = 200 * s, bot = H - 120 * s;
-      let yPrev = -1e9; list.forEach(i => { i.ly = Math.max(i.ay, yPrev + gap, top); yPrev = i.ly; });
-      const over = yPrev - bot; if (over > 0) list.forEach(i => i.ly -= over);
-      for (const i of list) {
-        const tw = ctx.measureText(i.tg.label).width, pad = 7 * s, bh = 26 * s;
-        const bx = side === 'L' ? 70 * s : W - 70 * s - tw - 2 * pad;
-        const ex = side === 'L' ? bx + tw + 2 * pad : bx;
-        ctx.globalAlpha = i.a;
-        ctx.strokeStyle = '#1c1c1d'; ctx.lineWidth = 1.2 * s;
-        ctx.beginPath(); ctx.moveTo(ex, i.ly); ctx.lineTo(ex + (side === 'L' ? 30 : -30) * s, i.ly); ctx.lineTo(i.ax, i.ay); ctx.stroke();
-        ctx.beginPath(); ctx.arc(i.ax, i.ay, 3.5 * s, 0, Math.PI * 2); ctx.fillStyle = '#1c1c1d'; ctx.fill();
-        ctx.beginPath(); ctx.roundRect(bx, i.ly - bh / 2, tw + 2 * pad, bh, 6 * s);
-        ctx.fillStyle = 'rgba(244,243,240,.9)'; ctx.fill(); ctx.strokeStyle = 'rgba(0,0,0,.18)'; ctx.stroke();
-        ctx.fillStyle = '#1c1c1d'; ctx.fillText(i.tg.label, bx + pad, i.ly + 6 * s);
-        ctx.globalAlpha = 1;
-      }
+  const live = STEPS.filter(st => !st.static && t >= st.start + 0.05 && t <= st.end + 0.9).sort((a, b) => b.start - a.start).slice(0, 4);
+  const items = [];
+  for (const st of live) {
+    const v = toThree(tagAnchor(st, t)).project(camera);
+    if (v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) continue;
+    const a = Math.min(smooth((t - st.start) / 0.3), 1 - smooth((t - st.end - 0.5) / 0.4));
+    if (a > 0.01) items.push({ label: comp(st.layer.name), sw: (MATS[st.layer.mat] || MATS.Default).color, ax: (v.x + 1) / 2 * W, ay: (1 - v.y) / 2 * H, a });
+  }
+  const cols = { L: items.filter(i => i.ax < W / 2), R: items.filter(i => i.ax >= W / 2) };
+  ctx.font = `${17 * s}px ${FONT}`;
+  for (const side of ['L', 'R']) {
+    const list = cols[side].sort((a, b) => a.ay - b.ay), gap = 38 * s, top = 210 * s, bot = H - 120 * s;
+    let yPrev = -1e9; list.forEach(i => { i.ly = Math.max(i.ay, yPrev + gap, top); yPrev = i.ly; });
+    const over = yPrev - bot; if (over > 0) list.forEach(i => i.ly -= over);
+    for (const i of list) {
+      const tw = ctx.measureText(i.label).width, pad = 8 * s, bh = 30 * s, sq = 14 * s, bw = tw + sq + 3 * pad;
+      const bx = side === 'L' ? 70 * s : W - 70 * s - bw;
+      const ex = side === 'L' ? bx + bw : bx;
+      ctx.globalAlpha = i.a;
+      ctx.strokeStyle = '#1c1c1d'; ctx.lineWidth = 1.2 * s;
+      ctx.beginPath(); ctx.moveTo(ex, i.ly); ctx.lineTo(ex + (side === 'L' ? 30 : -30) * s, i.ly); ctx.lineTo(i.ax, i.ay); ctx.stroke();
+      ctx.beginPath(); ctx.arc(i.ax, i.ay, 3.5 * s, 0, Math.PI * 2); ctx.fillStyle = '#1c1c1d'; ctx.fill();
+      ctx.beginPath(); ctx.roundRect(bx, i.ly - bh / 2, bw, bh, 6 * s);
+      ctx.fillStyle = 'rgba(244,243,240,.92)'; ctx.fill(); ctx.strokeStyle = 'rgba(0,0,0,.18)'; ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(bx + pad, i.ly - sq / 2, sq, sq, 2.5 * s); ctx.fillStyle = i.sw; ctx.fill(); ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.stroke();
+      ctx.fillStyle = '#1c1c1d'; ctx.fillText(i.label, bx + sq + 2 * pad, i.ly + 6 * s);
+      ctx.globalAlpha = 1;
     }
   }
 }

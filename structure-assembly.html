@@ -59,6 +59,17 @@
   .krow[aria-pressed="true"] { background: rgba(0,0,0,.1); color: var(--ink); border-color: transparent; }
   #key.iso .krow:not([aria-pressed="true"]) { opacity: .42; }
   @keyframes kin { from { opacity: 0; transform: translateY(4px); } }
+  /* callouts: each group going up gets a tag with its section icon and a leader line to the work */
+  #callouts { position: fixed; inset: 0; pointer-events: none; }
+  #callouts svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  #callouts line, #callouts polyline { stroke: var(--ink); stroke-width: 1.2; fill: none; }
+  #callouts circle { fill: var(--ink); }
+  .co { position: absolute; display: flex; align-items: center; gap: 8px; padding: 5px 9px 5px 6px; background: rgba(244,243,240,.92);
+    border: 1px solid rgba(0,0,0,.18); border-radius: 6px; font-size: 12px; line-height: 1.25; white-space: nowrap; }
+  .co img { height: 28px; width: auto; max-width: 56px; object-fit: contain; flex: none; }
+  .co img.ph { border-radius: 2px; }
+  .co b { font-weight: 600; font-size: 12.5px; display: block; }
+  .co i { font-style: normal; color: var(--mute); font-size: 11px; }
   #bar { position: fixed; left: 20px; right: 20px; bottom: 18px; display: flex; align-items: center; gap: 12px; }
   button, select { font: inherit; font-size: 12px; color: var(--ink); background: var(--panel); border: 1px solid rgba(0,0,0,.12);
     border-radius: 6px; height: 30px; padding: 0 11px; cursor: pointer; backdrop-filter: blur(6px); }
@@ -83,6 +94,7 @@
     #desc { font-size: 12px; }
     #tools { top: auto; bottom: 60px; right: 16px; max-width: calc(100vw - 32px); }
     #key { left: 16px; right: 16px; width: auto; top: auto; bottom: 136px; max-height: 36vh; }
+    #callouts { display: none; }
     #bar { left: 16px; right: 16px; bottom: 14px; gap: 8px; }
     #speed { display: none; }
     #time { min-width: 0; }
@@ -92,9 +104,11 @@
 <body>
 <div id="load">Loading model…</div>
 <div id="cap"><div id="num"></div><div id="title"></div><div id="layer"></div><div id="parts"></div><div id="desc"></div></div>
+<div id="callouts"><svg></svg></div>
 <div id="tools">
   <button id="orbit" aria-pressed="true" title="Keep the camera on the part being added; off shows each stage's overview">Follow</button>
   <button id="cut" aria-pressed="false" title="See through the plaza to the garage below">Cutaway</button>
+  <button id="tags" aria-pressed="true" title="Callouts naming each group as it goes up">Callouts</button>
   <button id="reset" title="Return to the guided camera">Reset view</button>
   <select id="paint" title="How members are coloured">
     <option value="auto" selected>Highlight new work</option><option value="group">Group colours</option><option value="material">Materials</option>
@@ -2372,6 +2386,83 @@ function updateKey(tb, Ts) {
   $('#keyempty').hidden = shown > 0;
 }
 
+// Callouts ------------------------------------------------------------------------------------
+// While a group goes up it gets a tag beside the work: its section icon, its name and its sections,
+// with a leader line to the members arriving now. Slab rows get one only while a slab is poured.
+// At most four at a time, the newest groups first; each fades in and out on its own.
+let tagsOn = true;
+$('#tags').onclick = (e) => { tagsOn = !tagsOn; e.currentTarget.setAttribute('aria-pressed', tagsOn); };
+const coEl = $('#callouts'), coSvg = coEl.querySelector('svg'), SVGNS = 'http://www.w3.org/2000/svg';
+const coV = new THREE.Vector3(), coSum = new THREE.Vector3();
+function slabCentre(s) {
+  if (!s.coC) { const b = new THREE.Box3(); for (const m of [s.slab, s.deck]) if (m) b.expandByObject(m); s.coC = b.isEmpty() ? null : b.getCenter(new THREE.Vector3()); }
+  return s.coC;
+}
+function coFor(K) {
+  if (K.co) return K.co;
+  const box = document.createElement('div'); box.className = 'co';
+  const mt = K.types?.[0];
+  if (mt && ICONS[mt.icon]) box.append(iconImg(mt));
+  const tx = document.createElement('div'), b = document.createElement('b'); b.textContent = K.name; tx.append(b);
+  const secs = [...new Set((K.types || []).map(m => m.sec))].slice(0, 2);
+  if (secs.length) { const i = document.createElement('i'); i.textContent = secs.join(' · '); tx.append(i); }
+  box.append(tx); box.style.opacity = 0; coEl.append(box);
+  const line = document.createElementNS(SVGNS, 'polyline'), dot = document.createElementNS(SVGNS, 'circle'); dot.setAttribute('r', 3.5);
+  coSvg.append(line, dot);
+  K.co = { box, line, dot, a: 0, w: box.offsetWidth, h: box.offsetHeight };
+  return K.co;
+}
+function updateCallouts(tb, Ts, dt) {
+  const W = innerWidth, H = innerHeight, live = [];
+  for (const K of KEY) {
+    let want = null;
+    if (tagsOn && innerWidth >= 640) {
+      coSum.set(0, 0, 0); let n = 0;
+      if (K.shown) { for (const s of K.slabs) if (Ts >= (s.d0 ?? s.s0) && Ts <= s.s1 + 0.6) { const c = slabCentre(s); if (c) { coSum.add(c); n++; } } }
+      else if (tb >= K.t0 - 0.2 && tb <= K.done + 1.5) {
+        const act = K.items.filter(it => tb >= it.t0 && tb <= it.t1 + 1.2);
+        if (act.length) { // point at a real member: the arriving one nearest the middle of the arrivals
+          for (const it of act) coSum.add(it.c); coSum.divideScalar(act.length);
+          let best = act[0], bd = Infinity; for (const it of act) { const d = it.c.distanceToSquared(coSum); if (d < bd) { bd = d; best = it; } }
+          coSum.copy(best.c); n = 1;
+        }
+      }
+      if (n) {
+        coV.copy(coSum).divideScalar(n).project(camera);
+        if (coV.z < 1 && Math.abs(coV.x) < 1.1 && Math.abs(coV.y) < 1.1) want = { ax: (coV.x + 1) / 2 * W, ay: (1 - coV.y) / 2 * H };
+      }
+    }
+    if (!want && !K.co) continue;
+    const co = coFor(K);
+    co.a += ((want ? 1 : 0) - co.a) * (1 - Math.exp(-dt * 6));
+    if (want) { co.ax = want.ax; co.ay = want.ay; co.t = K.t0; }
+    if (co.a > 0.01) live.push(co);
+    else if (co.box.style.opacity !== '0') { co.box.style.opacity = 0; co.line.style.opacity = 0; co.dot.style.opacity = 0; }
+  }
+  // the four newest; the rest fade
+  live.sort((a, b) => b.t - a.t);
+  for (const co of live.slice(4)) { co.a = Math.max(0, co.a - dt * 4); const op = co.a.toFixed(3); co.box.style.opacity = op; co.line.style.opacity = op; co.dot.style.opacity = op; }
+  const shown = live.slice(0, 4);
+  for (const c of shown) { c.w = c.box.offsetWidth; c.h = c.box.offsetHeight; } // icons may finish decoding after the tag is made
+  const keyR = $('#key').hidden ? null : $('#key').getBoundingClientRect(), capR = $('#cap').getBoundingClientRect();
+  for (const side of ['L', 'R']) {
+    const list = shown.filter(c => (c.ax < W / 2) === (side === 'L')).sort((a, b) => a.ay - b.ay);
+    const top = side === 'L' ? Math.max(120, capR.bottom + 14) : Math.max(70, keyR ? keyR.bottom + 14 : 70), bot = H - 84;
+    let y = -1e9;
+    for (const c of list) { c.y = Math.max(c.ay - c.h / 2, y, top); y = c.y + c.h + 8; }
+    const over = y - 8 - bot; if (over > 0) for (const c of list) c.y = Math.max(top, c.y - over);
+    for (const c of list) {
+      const gap = 110;
+      c.x = side === 'L' ? Math.max(24, Math.min(c.ax - gap - c.w, W / 2 - c.w - 40)) : Math.min(W - 24 - c.w, Math.max(c.ax + gap, W / 2 + 40));
+      const ex = side === 'L' ? c.x + c.w : c.x, my = c.y + c.h / 2, elbow = ex + (side === 'L' ? 18 : -18);
+      c.box.style.transform = `translate(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px)`;
+      c.line.setAttribute('points', `${ex},${my} ${elbow},${my} ${c.ax.toFixed(1)},${c.ay.toFixed(1)}`);
+      c.dot.setAttribute('cx', c.ax.toFixed(1)); c.dot.setAttribute('cy', c.ay.toFixed(1));
+      const op = c.a.toFixed(3); c.box.style.opacity = op; c.line.style.opacity = op; c.dot.style.opacity = op;
+    }
+  }
+}
+
 const layerEl = $('#layer');
 layerEl.style.color = '#' + HIGHLIGHT.clone().lerp(new THREE.Color(0, 0, 0), 0.25).getHexString(); // matches the work going up
 function updateLayerLine(T, Ts) {
@@ -2442,6 +2533,7 @@ function frame() {
   const ph = updateUI();
   guideCamera(ph, dt, tb, T, act);
   controls.update();
+  updateCallouts(tb, T, dt);
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
