@@ -20,7 +20,7 @@
   canvas { display: block; outline: none; }
   #plan { position: fixed; left: 0; top: 0; width: 50%; height: 100%; background: var(--plan); cursor: grab; touch-action: none; }
   #plan.drag { cursor: grabbing; }
-  #view3 { position: fixed; left: 50%; top: 0; width: 50%; height: 100%; border-left: 1px solid rgba(0, 0, 0, .16); }
+  #view3 { position: fixed; left: 50%; top: 0; width: 50%; height: 100%; border-left: 2px solid #111; }
   #cap { position: fixed; left: 28px; top: 24px; max-width: min(440px, calc(50vw - 56px)); pointer-events: none; }
   #num { font-size: 12px; letter-spacing: .06em; color: var(--mute); font-variant-numeric: tabular-nums; }
   #cap > * { text-shadow: 0 0 10px var(--plan), 0 0 18px var(--plan); }
@@ -79,6 +79,58 @@
     #speed { display: none; }
     #time { min-width: 0; }
   }
+  /* ---- Swiss: 1960s International Style. Arial throughout; flat paper ground, black hairline rules,
+     one red, square corners, no shadows, blur or glow; caption hung on a heavy rule with a large step numeral. ---- */
+  :root { --bg: #efeee9; --plan: #e6e4dd; --ink: #111111; --mute: #6a6a68; --rule: #111111; --red: #e3000f;
+    --track: rgba(17, 17, 17, .16); --fill: #111111; --accent: #e3000f; --panel: #efeee9; }
+  #cap { left: 32px; top: 28px; border-top: 5px solid var(--ink); padding-top: 10px; }
+  #cap > * { text-shadow: none; }
+  #num { font-size: 12px; letter-spacing: 0; color: var(--ink); display: flex; align-items: baseline; gap: 10px; }
+  #num b { font-family: "Arial Black", Arial, sans-serif; font-weight: 900; font-size: 52px; line-height: .86; color: var(--red); letter-spacing: -.02em; }
+  #title { margin: 8px 0 10px; }
+  #layer { color: var(--red); font-weight: 700; }
+  #desc { color: #2a2a2a; border-left: 1px solid var(--ink); padding-left: 10px; }
+  button, select { border-radius: 0; backdrop-filter: none; background: var(--bg); border: 1px solid var(--ink); height: 28px; color: var(--ink); }
+  button:hover, select:hover { background: var(--ink); color: var(--bg); }
+  button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  #tools { gap: 0; }
+  #tools > * + * { border-left-width: 0; }
+  #play { border-color: var(--ink); }
+  .seg, #rail { height: 2px; top: 14px; border-radius: 0; background: var(--track); }
+  .seg i, #fill { background: var(--ink); }
+  .seg.on i { background: var(--red); }
+  #head { top: 5px; height: 20px; width: 2px; border-radius: 0; background: var(--red); }
+  #tip { border-radius: 0; background: var(--ink); color: var(--bg); }
+  #time { color: var(--ink); }
+  #key { border-radius: 0; backdrop-filter: none; background: var(--bg); border: 0; border-top: 5px solid var(--ink); }
+  #keyhead { color: var(--ink); font-weight: 700; padding-top: 9px; }
+  .krow { border-radius: 0; border-bottom: 1px solid rgba(17, 17, 17, .14); }
+  .krow:hover { background: rgba(17, 17, 17, .06); }
+  .krow i { border-radius: 0; }
+  .krow[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+  .krow[aria-pressed="true"] em, .krow[aria-pressed="true"] b, .krow[aria-pressed="true"] .kt { color: var(--bg); }
+  .pt img.ph, .kt img.ph, .co img.ph { border-radius: 0; box-shadow: none; }
+  .co { border-radius: 0; background: var(--bg); border: 1px solid var(--ink); }
+  #callouts circle { fill: var(--red); }
+  #callouts line, #callouts polyline { stroke-width: 1; }
+  #stats { border-radius: 0; backdrop-filter: none; background: var(--bg); border: 0; border-top: 5px solid var(--ink); }
+  .sh { color: var(--ink); border-bottom: 1px solid var(--ink); padding-bottom: 6px; }
+  .sh b { font-family: "Arial Black", Arial, sans-serif; font-weight: 900; color: var(--red); }
+  .srow { border-bottom: 1px solid rgba(17, 17, 17, .12); }
+  #legend i { border-radius: 0; }
+  #busy { border-radius: 0; background: var(--red); color: #fff; }
+  #load { background: var(--bg); color: var(--ink); }
+  #loadbar { height: 2px; border-radius: 0; background: var(--track); }
+  #loadbar div { background: var(--red); }
+  #exportMsg { border-radius: 0; backdrop-filter: none; background: var(--bg); border: 1px solid var(--ink); }
+  @media (max-width: 640px) {
+    #cap { left: 16px; top: 16px; }
+    #num b { font-size: 36px; }
+  }
+
+  /* Minimal text: the numeral, the title and the callouts carry each moment; the rest is left off. */
+  #desc, #num span, #layer { display: none; }
+  .pt i, .pt br, .kt, .krow em, .co i { display: none; }
 </style>
 </head>
 <body>
@@ -1004,7 +1056,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 view3.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xcbcac7);
+scene.background = new THREE.Color(0xefeee9); // the Swiss paper ground
 // an axonometric view: parallel projection, no perspective
 const FRUST = 300;
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 12000);
@@ -1139,10 +1191,10 @@ function planStatic() {
   const W = plan.clientWidth, H = plan.clientHeight, dpr = Math.min(devicePixelRatio, 2), b = PL.base, c = b.getContext('2d');
   b.width = Math.round(W * dpr); b.height = Math.round(H * dpr);
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.fillStyle = '#d4d3d0'; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#e6e4dd'; c.fillRect(0, 0, W, H); // the plan sheet, a shade under the paper
   const lw = (px) => Math.max(0.6, px);
   // ground floor
-  loopPath(c, ground.sm.loops); c.fillStyle = '#cdccc8'; c.fill('evenodd'); c.strokeStyle = 'rgba(0,0,0,.18)'; c.lineWidth = 1; c.stroke();
+  loopPath(c, ground.sm.loops); c.fillStyle = '#d9d6ce'; c.fill('evenodd'); c.strokeStyle = 'rgba(17,17,17,.35)'; c.lineWidth = 1; c.stroke();
   // the assembly area
   const RA = REC ? REC.RA : areaR(P.n);
   c.beginPath(); c.arc(sx(MUSTER[0]), sy(MUSTER[1]), RA * PL.s, 0, Math.PI * 2);
