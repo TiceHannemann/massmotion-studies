@@ -16,14 +16,14 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overflow: hidden;
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+    font-family: Arial, Helvetica, sans-serif; -webkit-font-smoothing: antialiased; }
   canvas { display: block; outline: none; }
   #gl, #hud { position: fixed; inset: 0; width: 100%; height: 100%; }
   #hud { pointer-events: none; }
   #cap { position: fixed; left: 28px; top: 24px; max-width: min(480px, calc(100vw - 32px)); pointer-events: none; }
   #cap > * { text-shadow: 0 0 10px var(--bg), 0 0 18px var(--bg); }
   #num { font-size: 12px; letter-spacing: .06em; color: var(--mute); font-variant-numeric: tabular-nums; }
-  #title { font-size: 30px; font-weight: 300; margin: 4px 0 8px; line-height: 1.12; }
+  #title { font-family: "Arial Black", Arial, sans-serif; font-size: 27px; font-weight: 900; color: #000; margin: 4px 0 8px; line-height: 1.12; }
   #layer { font-size: 13px; color: #7a4930; font-variant-numeric: tabular-nums; }
   #layer:empty { display: none; }
   #tools { position: fixed; right: 20px; top: 20px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100vw - 40px); }
@@ -650,7 +650,7 @@ function placeCamera(t) {
 
 // ---------- HUD (drawn on screen and into the video) ----------
 let logoImg = null;
-const FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+const FONT = 'Arial, Helvetica, sans-serif', TITLE_FONT = '"Arial Black", Arial, sans-serif';
 function activePhase(t) { let k = 0; PHASES.forEach((p, i) => { if (t >= p.t[0]) k = i; }); return k; }
 function activeLayer(t) {
   let best = null; for (const st of STEPS) if (t >= st.start && t < st.end + 0.15 && (!best || st.start > best.start)) best = st;
@@ -669,7 +669,7 @@ function drawHUD(ctx, W, H, t) {
     ctx.shadowBlur = 0; ctx.shadowColor = 'transparent'; ctx.fillStyle = fill; ctx.fillText(text, x, y);
   };
   glow('#5f5f60', `${17 * s}px ${FONT}`, `Chunk assembly · phase ${activePhase(t) + 1} of ${PHASES.length}`, 52 * s, 66 * s);
-  glow('#1c1c1d', `300 ${44 * s}px ${FONT}`, ph.label, 50 * s, 116 * s);
+  glow('#000', `900 ${40 * s}px ${TITLE_FONT}`, ph.label, 50 * s, 116 * s);
   if (st && t < END_T - 1.2) glow('#7a4930', `${19 * s}px ${FONT}`, comp(st.layer.name), 52 * s, 150 * s);
   if (logoImg) { const h = 72 * s, w = h * logoImg.width / logoImg.height; ctx.drawImage(logoImg, W - 52 * s - w, 44 * s, w, h); }
   // phase bar

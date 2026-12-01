@@ -16,7 +16,7 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overflow: hidden;
-    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+    font-family: Arial, Helvetica, sans-serif; -webkit-font-smoothing: antialiased; }
   canvas { display: block; outline: none; }
   #plan { position: fixed; left: 0; top: 0; width: 50%; height: 100%; background: var(--plan); cursor: grab; touch-action: none; }
   #plan.drag { cursor: grabbing; }
@@ -24,7 +24,7 @@
   #cap { position: fixed; left: 28px; top: 24px; max-width: min(440px, calc(50vw - 56px)); pointer-events: none; }
   #num { font-size: 12px; letter-spacing: .06em; color: var(--mute); font-variant-numeric: tabular-nums; }
   #cap > * { text-shadow: 0 0 10px var(--plan), 0 0 18px var(--plan); }
-  #title { font-size: 30px; font-weight: 300; margin: 4px 0 8px; line-height: 1.12; }
+  #title { font-family: "Arial Black", Arial, sans-serif; font-size: 27px; font-weight: 900; color: #000; margin: 4px 0 8px; line-height: 1.12; }
   #desc { font-size: 13px; line-height: 1.5; color: #3b3b3c; }
   #key { position: fixed; left: 28px; bottom: 62px; display: flex; gap: 14px; font-size: 11px; color: var(--mute); pointer-events: none; }
   #key span { display: flex; align-items: center; gap: 5px; }
@@ -1147,7 +1147,7 @@ function planStatic() {
   const RA = REC ? REC.RA : areaR(P.n);
   c.beginPath(); c.arc(sx(MUSTER[0]), sy(MUSTER[1]), RA * PL.s, 0, Math.PI * 2);
   c.fillStyle = 'rgba(28,28,29,.06)'; c.fill(); c.setLineDash([4, 4]); c.strokeStyle = 'rgba(28,28,29,.55)'; c.lineWidth = 1; c.stroke(); c.setLineDash([]);
-  c.fillStyle = '#3b3b3c'; c.font = '11px Helvetica Neue, Helvetica, Arial, sans-serif'; c.textAlign = 'center';
+  c.fillStyle = '#3b3b3c'; c.font = '11px Arial, Helvetica, sans-serif'; c.textAlign = 'center';
   c.fillText('Assembly area', sx(MUSTER[0]), sy(MUSTER[1]) - RA * PL.s - 7);
   // stair cores: the cylinder, and every ramp and landing in outline
   const ring = CORES[0].ring;
