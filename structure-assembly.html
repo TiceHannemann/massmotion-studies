@@ -2475,11 +2475,13 @@ function updateCallouts(tb, Ts, dt) {
       coSum.set(0, 0, 0); let n = 0;
       if (K.shown) { for (const s of K.slabs) if (Ts >= (s.d0 ?? s.s0) && Ts <= s.s1 + 0.6) { const c = slabCentre(s); if (c) { coSum.add(c); n++; } } }
       else if (tb >= K.t0 - 0.2 && tb <= K.done + 1.5) {
-        const act = K.items.filter(it => tb >= it.t0 && tb <= it.t1 + 1.2);
-        if (act.length) { // point at a real member: the arriving one nearest the middle of the arrivals
-          for (const it of act) coSum.add(it.c); coSum.divideScalar(act.length);
-          let best = act[0], bd = Infinity; for (const it of act) { const d = it.c.distanceToSquared(coSum); if (d < bd) { bd = d; best = it; } }
-          coSum.copy(best.c); n = 1;
+        if (K.items.some(it => tb >= it.t0 && tb <= it.t1 + 1.2)) {
+          if (!K.coAnchor) { // one fixed point per group, the member nearest the group's middle, so the callout holds still
+            const mid = new THREE.Vector3(); for (const it of K.items) mid.add(it.c); mid.divideScalar(K.items.length);
+            let best = K.items[0], bd = Infinity; for (const it of K.items) { const d = it.c.distanceToSquared(mid); if (d < bd) { bd = d; best = it; } }
+            K.coAnchor = best.c;
+          }
+          coSum.copy(K.coAnchor); n = 1;
         }
       }
       if (n) {
@@ -2490,18 +2492,23 @@ function updateCallouts(tb, Ts, dt) {
     if (!want && !K.co) continue;
     const co = coFor(K);
     co.a += ((want ? 1 : 0) - co.a) * (1 - Math.exp(-dt * 6));
-    if (want) { co.ax = want.ax; co.ay = want.ay; co.t = K.t0; }
+    if (want) { // eased toward the point, so camera moves glide rather than jitter; the side is kept once chosen
+      const k = co.ax === undefined ? 1 : 1 - Math.exp(-dt * 5);
+      co.ax = co.ax === undefined ? want.ax : co.ax + (want.ax - co.ax) * k; co.ay = co.ay === undefined ? want.ay : co.ay + (want.ay - co.ay) * k;
+      if (!co.side) co.side = co.ax < W / 2 ? 'L' : 'R';
+      co.t = K.t0;
+    }
     if (co.a > 0.01) live.push(co);
     else if (co.box.style.opacity !== '0') { co.box.style.opacity = 0; co.line.style.opacity = 0; co.dot.style.opacity = 0; }
   }
   // the four newest; the rest fade
   live.sort((a, b) => b.t - a.t);
-  for (const co of live.slice(4)) { co.a = Math.max(0, co.a - dt * 4); const op = co.a.toFixed(3); co.box.style.opacity = op; co.line.style.opacity = op; co.dot.style.opacity = op; }
-  const shown = live.slice(0, 4);
+  for (const co of live.slice(2)) { co.a = Math.max(0, co.a - dt * 4); const op = co.a.toFixed(3); co.box.style.opacity = op; co.line.style.opacity = op; co.dot.style.opacity = op; }
+  const shown = live.slice(0, 2);
   for (const c of shown) { c.w = c.box.offsetWidth; c.h = c.box.offsetHeight; } // icons may finish decoding after the tag is made
   const keyR = $('#key').hidden ? null : $('#key').getBoundingClientRect(), capR = $('#cap').getBoundingClientRect();
   for (const side of ['L', 'R']) {
-    const list = shown.filter(c => (c.ax < W / 2) === (side === 'L')).sort((a, b) => a.ay - b.ay);
+    const list = shown.filter(c => c.side === side).sort((a, b) => a.ay - b.ay);
     const top = side === 'L' ? Math.max(120, capR.bottom + 14) : Math.max(70, keyR ? keyR.bottom + 14 : 70), bot = H - 84;
     let y = -1e9;
     for (const c of list) { c.y = Math.max(c.ay - c.h / 2, y, top); y = c.y + c.h + 8; }

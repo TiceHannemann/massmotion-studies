@@ -222,6 +222,18 @@ const LAYER_NAMES = {
   'new_layers Cabinets': ['60 LED Wall', 'LED cabinets'],
   'new_layers panels': ['60 LED Wall', 'LED display modules'],
 };
+// Layers that take the structural page's textured materials (tex/<name>_col|_nrm|_rgh.jpg), tile sizes in feet
+const TEX_FOR = { 'A82 Steel - Red Oxide Primer': 'zinc', 'A82 Galvanized Steel': 'zinc', 'Metal [imported]': 'zinc', 'wood': 'wood', 'A82 Concrete': 'concrete' };
+const TILE_FT = { concrete: 4, wood: 1, zinc: 1 };
+const texCache = {};
+function texOf(name, srgb) {
+  if (!texCache[name]) {
+    const t = new THREE.TextureLoader().load('tex/' + name + '.jpg');
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    texCache[name] = t;
+  }
+  return texCache[name];
+}
 const STATIC_PREFIX = '00 Structure'; // in place from the first frame, as the structural sequence leaves it
 
 // Methods: drop (from above), rise (Explosion A, from below), explode (Explosion B, spherical),
@@ -372,8 +384,11 @@ function makePart(layer, mesh, n, centers) {
   const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.FloatType);
   tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.needsUpdate = true;
   const U = { uState: { value: tex }, uStateW: { value: W }, uLayerAlpha: { value: 1 }, uGrow: { value: new THREE.Vector4(0, 0, 0, 1) }, uGlow: { value: 0 } };
-  const mk = layer.mat || 'Default', spec = MATS[mk] || MATS.Default, led = layer.name === REVEAL.layer;
-  const mat = new THREE.MeshStandardMaterial({ color: led ? '#ffffff' : spec.color, metalness: spec.metalness, roughness: spec.roughness, side: THREE.DoubleSide, vertexColors: led });
+  const mk = layer.mat || 'Default', spec = MATS[mk] || MATS.Default, led = layer.name === REVEAL.layer, tk = TEX_FOR[mk];
+  const mat = tk // the structural page's own materials: concrete, wood and zinc, with colour, normal and roughness maps
+    ? new THREE.MeshStandardMaterial({ map: texOf(tk + '_col', true), normalMap: texOf(tk + '_nrm'), roughnessMap: texOf(tk + '_rgh'), roughness: 1,
+        metalness: tk === 'zinc' ? 1 : 0, envMapIntensity: tk === 'zinc' ? 0.7 : 0.5, side: THREE.DoubleSide })
+    : new THREE.MeshStandardMaterial({ color: led ? '#ffffff' : spec.color, metalness: spec.metalness, roughness: spec.roughness, side: THREE.DoubleSide, vertexColors: led });
   mat.defines = {}; if (!mesh.isInstancedMesh) mat.defines.PIECE_ATTR = ''; if (led) mat.defines.LED = '';
   if (spec.opacity != null) { mat.opacity = spec.opacity; mat.transparent = true; mat.depthWrite = false; }
   patchMaterial(mat, U, false);
@@ -431,6 +446,16 @@ async function loadAll() {
     const n8 = new Int8Array(buf, base + Lm.o.nrm, Lm.nv * 4), nr = new Int8Array(Lm.nv * 4);
     for (let i = 0; i < n8.length; i += 4) { nr[i] = n8[i]; nr[i + 1] = -n8[i + 2]; nr[i + 2] = n8[i + 1]; }
     geo.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(nr, 4), 3, 0, true));
+    const tk = TEX_FOR[Lm.mat];
+    if (tk) { // box-projected UVs in feet, as on the structural page: each vertex takes the two axes its face lies across
+      const uv = new Float32Array(Lm.nv * 2), s = 1 / TILE_FT[tk];
+      for (let i = 0; i < Lm.nv; i++) {
+        const ax = [Math.abs(nr[i * 4]), Math.abs(nr[i * 4 + 1]), Math.abs(nr[i * 4 + 2])], d = ax[0] >= ax[1] && ax[0] >= ax[2] ? 0 : ax[1] >= ax[2] ? 1 : 2;
+        const [u, v] = [[1, 2], [0, 2], [0, 1]][d];
+        uv[i * 2] = pos[i * 3 + u] * s; uv[i * 2 + 1] = pos[i * 3 + v] * s;
+      }
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    }
     const pc = new Uint16Array(buf, base + Lm.o.pc, Lm.nv);
     geo.setAttribute('aPiece', new THREE.BufferAttribute(Float32Array.from(pc), 1));
     geo.setIndex(new THREE.BufferAttribute(new Uint32Array(buf, base + Lm.o.idx, Lm.ni), 1));
@@ -709,12 +734,12 @@ function drawScreenHUD(ctx, W, H, t) {
 // the piece arriving nearest the middle of the arrivals. The four newest show; each fades in and out.
 const tagV = new THREE.Vector3();
 function tagAnchor(st, t) {
-  const ps = st.layer.pieces; let arr = ps.filter(p => t >= p.t0 && t <= p.t0 + st.travel + 0.4);
-  if (!arr.length) arr = ps;
+  if (st.anchor) return st.anchor; // chosen once per layer, so the callout holds still
+  const arr = st.layer.pieces;
   let cx = 0, cy = 0, cz = 0; for (const p of arr) { cx += p.c[0]; cy += p.c[1]; cz += p.c[2]; }
   cx /= arr.length; cy /= arr.length; cz /= arr.length;
   let best = arr[0], bd = Infinity; for (const p of arr) { const d = (p.c[0] - cx) ** 2 + (p.c[1] - cy) ** 2 + (p.c[2] - cz) ** 2; if (d < bd) { bd = d; best = p; } }
-  return best.c;
+  return (st.anchor = best.c);
 }
 function drawTags(ctx, W, H, t, s) {
   // layers go in one at a time, so one callout shows, handing over to the next as it starts
