@@ -2293,8 +2293,10 @@ function setOpacity(mesh, op) {
   else { m.opacity = 1; m.transparent = false; m.depthWrite = true; mesh.castShadow = true; }
 }
 function paint(T, Ts) { // T: build time, Ts: displayed time
-  // everything built stays solid; only isolation fades groups back, and never the core
-  const opOf = (K) => !iso.size || !K || iso.has(K) || K.core ? 1 : 0.07;
+  // isolation fades groups well back; otherwise, while a group goes up, everything else already built
+  // steps back a little so the new members read
+  const live = new Set(KEY.filter(K => { const t = K.shown ? Ts : T; return t >= K.t0 && t < K.done + 0.6; }));
+  const opOf = (K) => iso.size ? (!K || iso.has(K) || K.core ? 1 : 0.07) : (!live.size || !K || live.has(K) ? 1 : 0.68);
   for (const it of items) {
     const K = it.key, m = it.mesh.material;
     if (K && it.mesh.visible) {
