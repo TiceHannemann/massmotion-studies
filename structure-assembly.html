@@ -1074,7 +1074,7 @@ const DERIVED = (() => {
 // but the last 7% of it, so a member that only grazes an edge does not hold up the pour. Pours are
 // spaced at least a second apart, as one concrete crew works them in turn.
 const CARRIES = (it) => ['truss', 'floors', 'extras', 'pavilion', 'core', 'cores'].includes(it.phase) || /Under-deck/.test(it.layer?.name || '');
-const ALL_SLABS = [...SLABS, ...DERIVED];
+const ALL_SLABS = [...SLABS.filter(s => s.name !== 'object_3'), ...DERIVED]; // object_3, poured in step 11, is left out
 const surfCells = (geo) => {
   const pos = geo.attributes.position, ix = geo.index, n = ix ? ix.count : pos.count, set = new Set();
   const v = (i) => { const j = ix ? ix.getX(i) : i; return [pos.getX(j), pos.getY(j), pos.getZ(j)]; };
