@@ -1065,7 +1065,7 @@ const DERIVED = (() => {
   return [
     make({ name: 'Side slab at 277 ft', mat: 'Default', groups: ['Group185', 'Group181'], zr: [272, 283], slabZr: [272, 283], close: 4.5, thick: 0.7, minCells: 60 }),
     make({ name: 'Slab on the outer extra truss', mat: 'Default', groups: ['Group20'], zr: [170, 190], slabZr: [183, 194], close: 4.5, ride: 5, maxSlope: 0.3, thick: 0.7, minCells: 60 }),
-    make({ name: 'Timber deck over the glulam dome', mat: 'wood', groups: ['Group167'], zr: [200, 252], slabZr: [244, 252], close: 4.5, radial: 0.3, thick: 0.6, minCells: 60 }),
+    // (no deck over the glulam dome: its ribs and hoops are left open)
   ].filter(Boolean);
 })();
 // Slab timing. Each slab is decked and poured as soon as the framing it rests on is complete, so the
