@@ -415,16 +415,22 @@ async function loadAll() {
   const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, ml)));
   const base = 4 + ml + ((4 - ((4 + ml) % 4)) % 4);
   const { min, max } = meta.box, span = [0, 1, 2].map(a => (max[a] - min[a]) / 65535);
-  RECENTER = [0, 1, 2].map(a => -(min[a] + max[a]) / 2); RECENTER[2] = -min[2];
+  // The chunk is modelled lying down: Rhino +Y is its up (the floor beams lie in a plane of constant Y).
+  // Stand it up with a 90° turn about X: (x, y, z) → (x, −z, y), applied to positions, normals and centres.
+  const up = (x, y, z) => [x, -z, y];
+  const rmin = [min[0], -max[2], min[1]], rmax = [max[0], -min[2], max[1]];
+  RECENTER = [0, 1, 2].map(a => -(rmin[a] + rmax[a]) / 2); RECENTER[2] = -rmin[2];
   root.position.set(...RECENTER); scene.updateMatrixWorld(true);
   meta.layers.forEach((Lm, k) => {
     const nm = LAYER_NAMES[Lm.name];
     if (!nm) { console.warn('Layer with no name in LAYER_NAMES (skipped):', Lm.name); return; }
     const q = new Uint16Array(buf, base + Lm.o.pos, Lm.nv * 3), pos = new Float32Array(Lm.nv * 3);
-    for (let i = 0; i < q.length; i += 3) { pos[i] = min[0] + q[i] * span[0]; pos[i + 1] = min[1] + q[i + 1] * span[1]; pos[i + 2] = min[2] + q[i + 2] * span[2]; }
+    for (let i = 0; i < q.length; i += 3) { pos[i] = min[0] + q[i] * span[0]; pos[i + 1] = -(min[2] + q[i + 2] * span[2]); pos[i + 2] = min[1] + q[i + 1] * span[1]; }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(new Int8Array(buf, base + Lm.o.nrm, Lm.nv * 4), 4), 3, 0, true));
+    const n8 = new Int8Array(buf, base + Lm.o.nrm, Lm.nv * 4), nr = new Int8Array(Lm.nv * 4);
+    for (let i = 0; i < n8.length; i += 4) { nr[i] = n8[i]; nr[i + 1] = -n8[i + 2]; nr[i + 2] = n8[i + 1]; }
+    geo.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(nr, 4), 3, 0, true));
     const pc = new Uint16Array(buf, base + Lm.o.pc, Lm.nv);
     geo.setAttribute('aPiece', new THREE.BufferAttribute(Float32Array.from(pc), 1));
     geo.setIndex(new THREE.BufferAttribute(new Uint32Array(buf, base + Lm.o.idx, Lm.ni), 1));
@@ -432,7 +438,7 @@ async function loadAll() {
     const name = nm[0] + '::' + nm[1], layer = getLayer(name);
     layer.mat = Lm.mat;
     const n = Lm.pieces.length, centers = new Float32Array(n * 3);
-    Lm.pieces.forEach((p, i) => { centers[i * 3] = p.c[0]; centers[i * 3 + 1] = p.c[1]; centers[i * 3 + 2] = p.c[2]; });
+    Lm.pieces.forEach((p, i) => { const c = up(...p.c); centers[i * 3] = c[0]; centers[i * 3 + 1] = c[1]; centers[i * 3 + 2] = c[2]; });
     if (name === REVEAL.layer) { // per-piece colour for the LED reveal: vertex ranges per piece
       const col = new Float32Array(Lm.nv * 3).fill(0.02); geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
       layer.ranges = new Uint32Array(n * 2); for (let i = 0; i < Lm.nv; i++) { const p = pc[i]; if (!layer.ranges[p * 2 + 1]) layer.ranges[p * 2] = i; layer.ranges[p * 2 + 1]++; }
