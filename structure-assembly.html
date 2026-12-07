@@ -1898,22 +1898,24 @@ let shots = null, camRecover = 0;
 const DRIFT = 0.006; // radians a second
 const smoother = (x) => { x = clamp01(x); return x * x * x * (x * (x * 6 - 15) + 10); };
 function buildShots() {
-  const med = (v) => { v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
   let prevAz = -2.25;
   shots = PHASES.map((ph, i) => {
-    const pts = [], v = ph.view;
-    for (const it of items) if (it.t0 !== undefined && it.mode !== 'fade' && it.phase !== 'landscape' && it.t0 >= ph.t0 - 0.05 && it.t0 < ph.t1) {
-      const o = it.o; pts.push([it.c.x, it.c.y, it.c.z, Math.hypot(o.max[0] - o.min[0], o.max[1] - o.min[1], o.max[2] - o.min[2]) / 2]);
-    }
-    for (const p of PAUSES) if (p.s && p.tb >= ph.t0 && p.tb < ph.t1) { const s = p.s; pts.push([(s.min[0] + s.max[0]) / 2, (s.min[1] + s.max[1]) / 2, (s.min[2] + s.max[2]) / 2, Math.hypot(s.max[0] - s.min[0], s.max[1] - s.min[1]) / 2]); }
+    // the work itself, as points on its geometry (members' vertices, sampled; slabs' corners), so the shot is
+    // centred on what is actually built rather than on member mid-points, which on a curved shell float in the air
+    const v = ph.view, X = [], Y = [], Z = [];
+    const its = items.filter(it => it.t0 !== undefined && it.mode !== 'fade' && it.phase !== 'landscape' && it.t0 >= ph.t0 - 0.05 && it.t0 < ph.t1);
+    const nv = its.reduce((a, it) => a + it.mesh.geometry.attributes.position.count, 0), stride = Math.max(1, Math.floor(nv / 40000));
+    for (const it of its) { const pa = it.mesh.geometry.attributes.position; for (let k = 0; k < pa.count; k += stride) { X.push(pa.getX(k)); Y.push(pa.getY(k)); Z.push(pa.getZ(k)); } }
+    for (const p of PAUSES) if (p.s && p.tb >= ph.t0 && p.tb < ph.t1) for (const c of [p.s.min, p.s.max, [p.s.min[0], p.s.max[1], p.s.max[2]], [p.s.max[0], p.s.min[1], p.s.min[2]]]) { X.push(c[0]); Y.push(c[1]); Z.push(c[2]); }
     let shot;
-    if (pts.length < 2) shot = { x: v[0], y: v[1], z: v[2], R: 0, d: v[3], el: v[4], az: prevAz }; // nothing to frame: the stage's composed overview
+    if (X.length < 8) shot = { x: v[0], y: v[1], z: v[2], R: 0, d: v[3], el: v[4], az: prevAz }; // nothing to frame: the stage's composed overview
     else {
-      const cx = med(pts.map(q => q[0])), cy = med(pts.map(q => q[1])), cz = med(pts.map(q => q[2]));
-      const ds = pts.map(q => Math.hypot(q[0] - cx, q[1] - cy, q[2] - cz) + q[3] * 0.6).sort((a, b) => a - b);
+      const pc = (a, q) => { const s = a.slice().sort((m, n) => m - n); return s[Math.floor((s.length - 1) * q)]; };
+      const lo = [pc(X, 0.03), pc(Y, 0.03), pc(Z, 0.03)], hi = [pc(X, 0.97), pc(Y, 0.97), pc(Z, 0.97)];
+      const cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, cz = (lo[2] + hi[2]) / 2;
       let az = prevAz;
       if (Math.hypot(cx - site.x, cy - site.y) > 50) az = prevAz + THREE.MathUtils.clamp(wrapPi(Math.atan2(cy - site.y, cx - site.x) - 0.35 - prevAz), -1.05, 1.05);
-      shot = { x: cx, y: cy, z: cz, R: Math.max(30, ds[Math.floor((ds.length - 1) * 0.9)]), d: v[3], el: Math.max(v[4], 0.42), az };
+      shot = { x: cx, y: cy, z: cz, R: Math.max(30, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2), d: v[3], el: Math.max(v[4], 0.42), az };
     }
     prevAz = shot.az;
     shot.start = i === 0 ? 0 : PAUSES.find(p => p.cam === i).T1;
@@ -1922,8 +1924,51 @@ function buildShots() {
 }
 function shotPose(i, Ts) {
   const s = shots[i], half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
-  const d = s.R ? THREE.MathUtils.clamp(s.R * 1.4 / Math.sin(Math.min(half, hw)), 260, 1700) : s.d * fit();
+  const d = s.R ? THREE.MathUtils.clamp(s.R * 1.15 / Math.sin(Math.min(half, hw)), 260, 1700) : s.d * fit();
   return { x: s.x, y: s.y, z: s.z, d, el: s.el, az: s.az + DRIFT * Math.max(0, Ts - s.start) };
+}
+// A callout's dot sits on the structure itself, where its shot looks: of the group's member surfaces, the
+// point nearest the line from the shot's camera to the shot's centre, on the camera's side. (A member's own
+// mid-point will not do: on a curved shell it floats inside the shell, over the slab.)
+function groupAnchor(K) {
+  if (!shots) buildShots();
+  const i = Math.max(0, PHASES.findLastIndex(p => p.t0 <= K.t0)), P = shotPose(i, shots[i].start);
+  const T = new THREE.Vector3(P.x, P.y, P.z), C = new THREE.Vector3(P.x + P.d * Math.cos(P.el) * Math.cos(P.az), P.y + P.d * Math.cos(P.el) * Math.sin(P.az), P.z + P.d * Math.sin(P.el));
+  const dir = T.clone().sub(C).normalize(), v = new THREE.Vector3(), cand = [];
+  const nv = K.items.reduce((a, it) => a + it.mesh.geometry.attributes.position.count, 0), stride = Math.max(1, Math.floor(nv / 30000));
+  for (const it of K.items) { const pa = it.mesh.geometry.attributes.position;
+    for (let k = 0; k < pa.count; k += stride) { v.fromBufferAttribute(pa, k); const along = v.clone().sub(C).dot(dir); cand.push([v.clone().sub(C).addScaledVector(dir, -along).length(), along, v.clone()]); } }
+  if (!cand.length) return K.items[0]?.c || T;
+  const minPerp = Math.min(...cand.map(c => c[0])), near = cand.filter(c => c[0] < minPerp + 6);
+  return near.reduce((a, b) => b[1] < a[1] ? b : a)[2]; // the nearest of those to the camera: the face it sees
+}
+// Cranes stay in the story, but a crane standing between the camera and the work fades back. A few rays
+// from the camera through the middle of the view decide it; each crane has its own materials to fade.
+let craneFade = null, craneTick = 0;
+const craneRay = new THREE.Raycaster(), craneNdc = new THREE.Vector2();
+function updateCraneFade(dt) {
+  if (!craneFade) craneFade = cranes.map(c => {
+    const ms = new Set(); for (const o of Object.values(c)) if (o?.isObject3D) o.traverse(m => { if (m.isMesh || m.isLine) ms.add(m); }); // mast, slewing jib, hook, wire, yard
+    for (const m of ms) { m.material = m.material.clone(); m.material.userData.op = m.material.opacity; }
+    return { ms: [...ms], a: 1, hit: false };
+  });
+  if (++craneTick % 3 === 0) { // the parts are open lattices, so their boxes are tested, not their bars
+    const far = camera.position.distanceTo(controls.target), box = new THREE.Box3(), hitP = new THREE.Vector3();
+    for (const f of craneFade) { f.hit = false; f.boxes = f.ms.filter(m => m.isMesh && m.visible).map(m => box.setFromObject(m).clone().expandByScalar(4)); }
+    for (let nx = -0.55; nx <= 0.551; nx += 0.1) for (const ny of [-0.4, -0.2, 0, 0.2, 0.4]) {
+      craneRay.setFromCamera(craneNdc.set(nx, ny), camera);
+      for (const f of craneFade) if (!f.hit) for (const b of f.boxes) { const h = craneRay.ray.intersectBox(b, hitP); if (h && h.distanceTo(camera.position) < far * 0.9) { f.hit = true; break; } }
+    }
+  }
+  for (const f of craneFade) {
+    const goal = f.hit && !userCam ? 0.12 : 1;
+    f.a += (goal - f.a) * (1 - Math.exp(-dt * 4));
+    for (const m of f.ms) {
+      const mt = m.material, tr = f.a < 0.99 || (mt.userData.op ?? 1) < 1;
+      if (mt.transparent !== tr) { mt.transparent = tr; mt.needsUpdate = true; } // the opaque/transparent switch needs a new shader
+      mt.opacity = (mt.userData.op ?? 1) * f.a; mt.depthWrite = f.a > 0.5;
+    }
+  }
 }
 const camT = new THREE.Vector3(), camP = new THREE.Vector3();
 function guideCamera(ph, dt, tb, Ts) {
@@ -2423,6 +2468,56 @@ for (const K of KEY) { // the group's types, most numerous first
   if (K.slabs.some(s => !s.timber)) n.set(MT['S-01'], K.slabs.filter(s => !s.timber).length);
   K.types = [...n.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
 }
+// Cross-bracing on the leg (not in the model). At levels every 18 ft up the leg, find where each climbing leg
+// member crosses (the middle of its vertices within a foot and a half of the level), order the crossings
+// round the leg, and brace each neighbouring pair with an X up to the next level: HSS8.625 tubes in the same
+// zinc, set as part of the leg group straight after its members.
+{
+  const K = KEY.find(k => k.name === 'Leg');
+  const legs = K ? K.items.filter(it => it.mt === MT['C-04C'] && it.o.max[2] - it.o.min[2] > 30) : [];
+  if (legs.length > 2) {
+    const levels = []; for (let z = 112; z <= 244; z += 18) levels.push(z);
+    const cross = levels.map(z => {
+      const pts = [];
+      for (const it of legs) {
+        const pa = it.mesh.geometry.attributes.position; let sx = 0, sy = 0, n = 0;
+        for (let k = 0; k < pa.count; k++) if (Math.abs(pa.getZ(k) - z) < 1.5) { sx += pa.getX(k); sy += pa.getY(k); n++; }
+        if (n) pts.push({ it, p: new THREE.Vector3(sx / n, sy / n, z) });
+      }
+      const c = pts.reduce((a, q) => a.add(q.p), new THREE.Vector3()).divideScalar(Math.max(1, pts.length));
+      return pts.sort((a, b) => Math.atan2(a.p.y - c.y, a.p.x - c.x) - Math.atan2(b.p.y - c.y, b.p.x - c.x));
+    });
+    const braces = [];
+    for (let L = 0; L + 1 < levels.length; L++) {
+      const lo = cross[L], hi = cross[L + 1]; if (lo.length < 2) continue;
+      for (let j = 0; j < lo.length; j++) {
+        const a = lo[j], b = lo[(j + 1) % lo.length]; if (lo.length === 2 && j === 1) break;
+        if (a.p.distanceTo(b.p) > 40) continue; // not neighbours
+        const a2 = hi.find(q => q.it === a.it), b2 = hi.find(q => q.it === b.it); if (!a2 || !b2) continue;
+        if (a2.p.distanceTo(b2.p) > 40 || a.p.distanceTo(b2.p) > 55 || b.p.distanceTo(a2.p) > 55) continue; // still neighbours a level up, and short
+        braces.push([a.p, b2.p], [b.p, a2.p]);
+      }
+    }
+    const legDone = Math.max(...legs.map(it => it.t1)), bmat = hasTex('zinc') ? texMat('zinc') : mat('steel'), up = new THREE.Vector3(0, 1, 0);
+    braces.sort((m, n) => Math.min(m[0].z, m[1].z) - Math.min(n[0].z, n[1].z));
+    braces.forEach(([p, q], j) => {
+      const len = p.distanceTo(q); if (len < 4) return;
+      let geo = new THREE.CylinderGeometry(0.36, 0.36, len, 8, 1, false);
+      geo.applyMatrix4(new THREE.Matrix4().compose(p.clone().add(q).multiplyScalar(0.5), new THREE.Quaternion().setFromUnitVectors(up, q.clone().sub(p).normalize()), new THREE.Vector3(1, 1, 1)));
+      geo = geo.toNonIndexed(); geo.computeVertexNormals(); geo.computeBoundingBox();
+      const bb = geo.boundingBox, o = { id: 900000 + j, mat: 'Metal [imported]', layer: 'leg bracing', groups: ['Group176'], min: bb.min.toArray(), max: bb.max.toArray() };
+      if (hasTex('zinc')) addUVs(geo, TILE_FT.zinc, longAxisOf(o.min, o.max));
+      const mesh = new THREE.Mesh(geo, bmat.clone()); mesh.material.userData = { ...bmat.userData };
+      mesh.castShadow = true; mesh.visible = false; modelGroup.add(mesh);
+      const it = { o, phase: 'shell4', sub: 'brace', mesh, kind: 'steel', c: bb.getCenter(new THREE.Vector3()), key: K, mt: MT['C-04B'] };
+      const t0 = legDone + 0.15 + j * (2.2 / braces.length); setDrop(it, t0, t0 + 0.5, 6);
+      items.push(it); K.items.push(it);
+    });
+    K.done = Math.max(K.done, ...K.items.map(it => it.t1)); K.n = K.items.length + K.slabs.length;
+    if (!K.types.includes(MT['C-04B'])) K.types.push(MT['C-04B']);
+    console.info('leg bracing:', braces.length, 'braces');
+  }
+}
 function iconImg(mt) {
   const img = document.createElement('img'); img.src = ICONS[mt.icon] || ''; img.alt = '';
   if (!LINE_ICON.has(mt.icon)) img.className = 'ph';
@@ -2518,11 +2613,7 @@ function updateCallouts(tb, Ts, dt) {
       if (K.shown) { for (const s of K.slabs) if (Ts >= (s.d0 ?? s.s0) && Ts <= s.s1 + 0.6) { const c = slabCentre(s); if (c) { coSum.add(c); n++; } } }
       else if (tb >= K.t0 - 0.2 && tb <= K.done + 1.5) {
         if (K.items.some(it => tb >= it.t0 && tb <= it.t1 + 1.2)) {
-          if (!K.coAnchor) { // one fixed point per group, the member nearest the group's middle, so the callout holds still
-            const mid = new THREE.Vector3(); for (const it of K.items) mid.add(it.c); mid.divideScalar(K.items.length);
-            let best = K.items[0], bd = Infinity; for (const it of K.items) { const d = it.c.distanceToSquared(mid); if (d < bd) { bd = d; best = it; } }
-            K.coAnchor = best.c;
-          }
+          if (!K.coAnchor) K.coAnchor = groupAnchor(K); // fixed per group, so the callout holds still
           coSum.copy(K.coAnchor); n = 1;
         }
       }
@@ -2637,6 +2728,7 @@ function frame() {
   const ph = updateUI();
   guideCamera(ph, dt, tb, T, act);
   controls.update();
+  updateCraneFade(dt);
   updateCallouts(tb, T, dt);
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
