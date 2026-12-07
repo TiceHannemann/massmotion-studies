@@ -1132,9 +1132,26 @@ const slabTime = new Map(); // voxel → when its slab's metal deck goes down
 // The camera has holds of its own: at the start of each stage the build stands still while the camera
 // moves to the stage's shot, so nothing goes in until the move is complete.
 const CAM_MOVE = 2.6;
+// The camera's shots: one for each piece of work that goes up as a whole, not one per phase, so a phase
+// that builds several things in turn (the floor beams after the secondary truss, the leg before the last
+// shell) gives each its own framing. A phase's consecutive layers of one thing (a truss's chords, verticals
+// and diagonals; a shell's primary and secondary members) share a shot. Phases without layers keep one.
+const stem = (n) => n.toLowerCase().split(/\s+/).slice(0, 2).map(w => w.replace(/(ss)es$/, '$1').replace(/([^s])s$/, '$1')).join(' ');
+const SEGS = [];
+for (const ph of PHASES) {
+  const Ls = LAYERS.filter(L => L.phase === ph.k && L.items?.length && L.t0 !== undefined).sort((a, b) => a.t0 - b.t0);
+  if (!Ls.length) { SEGS.push({ ph, t0: ph.t0, t1: ph.t1 }); continue; }
+  let cur = null; const first = SEGS.length;
+  for (const L of Ls) {
+    if (cur && stem(cur.name) === stem(L.name)) { cur.t1 = L.t1; continue; }
+    cur = { ph, t0: L.t0, t1: L.t1, name: L.name }; SEGS.push(cur);
+  }
+  SEGS[first].t0 = ph.t0; SEGS[SEGS.length - 1].t1 = ph.t1;
+}
+const segAt = (tb) => Math.max(0, SEGS.findLastIndex(s => s.t0 <= tb));
 const PAUSES = [
   ...ALL_SLABS.map(s => ({ s, tb: s.tDeck, w: s.pourW + 0.5 })),
-  ...PHASES.slice(1).map((ph, i) => ({ s: null, cam: i + 1, tb: ph.t0, w: CAM_MOVE })),
+  ...SEGS.slice(1).map((sg, i) => ({ s: null, cam: i + 1, tb: sg.t0, w: CAM_MOVE })),
 ].sort((a, b) => a.tb - b.tb || (a.s ? 1 : 0) - (b.s ? 1 : 0) || (a.s && b.s ? a.s.min[2] - b.s.min[2] : 0));
 { let acc = 0; for (const p of PAUSES) { p.T0 = p.tb + acc; acc += p.w; p.T1 = p.T0 + p.w; } }
 const SHOW_TOTAL = TOTAL + PAUSES.reduce((a, p) => a + p.w, 0);
@@ -1925,14 +1942,14 @@ const DRIFT = 0.006; // radians a second
 const smoother = (x) => { x = clamp01(x); return x * x * x * (x * (x * 6 - 15) + 10); };
 function buildShots() {
   let prevAz = -2.25;
-  shots = PHASES.map((ph, i) => {
+  shots = SEGS.map((sg, i) => {
     // the work itself, as points on its geometry (members' vertices, sampled; slabs' corners), so the shot is
     // centred on what is actually built rather than on member mid-points, which on a curved shell float in the air
-    const v = ph.view, X = [], Y = [], Z = [];
-    const its = items.filter(it => it.t0 !== undefined && it.mode !== 'fade' && it.phase !== 'landscape' && it.t0 >= ph.t0 - 0.05 && it.t0 < ph.t1);
-    const nv = its.reduce((a, it) => a + it.mesh.geometry.attributes.position.count, 0), stride = Math.max(1, Math.floor(nv / 40000));
+    const v = sg.ph.view, X = [], Y = [], Z = [];
+    const its = items.filter(it => it.t0 !== undefined && it.mode !== 'fade' && it.phase !== 'landscape' && it.t0 >= sg.t0 - 0.05 && it.t0 < sg.t1);
+    const nv = its.reduce((a, it) => a + it.mesh.geometry.attributes.position.count, 0), stride = Math.max(1, Math.floor(nv / 6000));
     for (const it of its) { const pa = it.mesh.geometry.attributes.position; for (let k = 0; k < pa.count; k += stride) { X.push(pa.getX(k)); Y.push(pa.getY(k)); Z.push(pa.getZ(k)); } }
-    for (const p of PAUSES) if (p.s && p.tb >= ph.t0 && p.tb < ph.t1) for (const c of [p.s.min, p.s.max, [p.s.min[0], p.s.max[1], p.s.max[2]], [p.s.max[0], p.s.min[1], p.s.min[2]]]) { X.push(c[0]); Y.push(c[1]); Z.push(c[2]); }
+    for (const p of PAUSES) if (p.s && p.tb >= sg.t0 && p.tb < sg.t1) for (const c of [p.s.min, p.s.max, [p.s.min[0], p.s.max[1], p.s.max[2]], [p.s.max[0], p.s.min[1], p.s.min[2]]]) { X.push(c[0]); Y.push(c[1]); Z.push(c[2]); }
     let shot;
     if (X.length < 8) shot = { x: v[0], y: v[1], z: v[2], R: 0, d: v[3], el: v[4], az: prevAz }; // nothing to frame: the stage's composed overview
     else {
@@ -1941,30 +1958,58 @@ function buildShots() {
       const cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, cz = (lo[2] + hi[2]) / 2;
       let az = prevAz;
       if (Math.hypot(cx - site.x, cy - site.y) > 50) az = prevAz + THREE.MathUtils.clamp(wrapPi(Math.atan2(cy - site.y, cx - site.x) - 0.35 - prevAz), -1.05, 1.05);
-      shot = { x: cx, y: cy, z: cz, R: Math.max(30, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2), d: v[3], el: Math.max(v[4], 0.42), az };
+      // work inside the building is seen through the faded steel from outside it, not from among the members
+      shot = { c: [cx, cy, cz], pts: [X, Y, Z], near: sg.ph.k === 'pavilion' ? 700 : 0, R: Math.max(30, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2), el0: Math.max(v[4], 0.42), az };
     }
     // the cranes stay as they are; the camera keeps clear of them: turn the shot, by the smallest amount, until
     // no mast stands between the camera and the work (the jibs are kept out of the way by the height cap below)
     const base = shot.az, offs = [0]; for (let k = 1; k <= 8; k++) offs.push(k * 0.175, -k * 0.175);
     let best = null;
     for (const o of offs) {
-      shot.az = base + o; const n = mastsInWay(shot);
+      shot.az = base + o; if (shot.R) fitShot(shot); const n = mastsInWay(shot);
       if (!best || n < best.n) best = { az: shot.az, n };
       if (n === 0) break;
     }
-    shot.az = best.az;
+    shot.az = best.az; if (shot.R) { fitShot(shot); delete shot.pts; }
     prevAz = shot.az;
     shot.start = i === 0 ? 0 : PAUSES.find(p => p.cam === i).T1;
     return shot;
   });
 }
+// Frames a shot on its work as the film's camera will see it: the work, projected, is centred in the
+// picture (a little below the middle, clear of the title) and fills about three fifths of it, so what goes
+// in is large and in the middle, with enough of the building round it to show where it goes.
+const FILL_X = 0.52, FILL_Y = 0.58, AIM_Y = -0.06, NEAREST = 400; // never closer than this, so the building round the work stays in view
+function fitShot(s) {
+  const th = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), tw = th * camera.aspect;
+  const [X, Y, Z] = s.pts, n = X.length, xs = new Float32Array(n), ys = new Float32Array(n);
+  const T = new THREE.Vector3(...s.c), dir = new THREE.Vector3(), fwd = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
+  let d = 700, el = s.el0;
+  for (let k = 0; k < 7; k++) {
+    el = Math.max(0.08, Math.min(s.el0, Math.asin(THREE.MathUtils.clamp((CAM_TOP - T.z) / d, -1, 1))));
+    dir.set(Math.cos(el) * Math.cos(s.az), Math.cos(el) * Math.sin(s.az), Math.sin(el));
+    fwd.copy(dir).negate(); right.crossVectors(fwd, UP).normalize(); up.crossVectors(right, fwd);
+    const cx = T.x + dir.x * d, cy = T.y + dir.y * d, cz = T.z + dir.z * d;
+    let m = 0;
+    for (let j = 0; j < n; j++) {
+      const qx = X[j] - cx, qy = Y[j] - cy, qz = Z[j] - cz, z = qx * fwd.x + qy * fwd.y + qz * fwd.z;
+      if (z < 5) continue;
+      xs[m] = (qx * right.x + qy * right.y + qz * right.z) / (z * tw); ys[m] = (qx * up.x + qy * up.y + qz * up.z) / (z * th); m++;
+    }
+    if (m < 8) { d *= 1.5; continue; }
+    const sx = xs.subarray(0, m).sort(), sy = ys.subarray(0, m).sort(), q = (a, f) => a[Math.floor((m - 1) * f)];
+    const x0 = q(sx, 0.02), x1 = q(sx, 0.98), y0 = q(sy, 0.02), y1 = q(sy, 0.98);
+    T.addScaledVector(right, (x0 + x1) / 2 * d * tw).addScaledVector(up, ((y0 + y1) / 2 - AIM_Y) * d * th);
+    d = THREE.MathUtils.clamp(d * Math.max((x1 - x0) / 2 / FILL_X, (y1 - y0) / 2 / FILL_Y), s.near || NEAREST, 1700);
+  }
+  s.x = T.x; s.y = T.y; s.z = T.z; s.d = d; s.el = el;
+}
 // The camera stays below the cranes' jibs, so a jib can cross the top of the frame but never stand in front
 // of the work; when a shot would put it higher, it looks from a lower angle instead.
 const CAM_TOP = GROUND + Math.min(...cranes.map(c => c.h)) - 45; // the masts stand on the ground, the jibs at their tops
 function shotPose(i, Ts) {
-  const s = shots[i], half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
-  const d = s.R ? THREE.MathUtils.clamp(s.R * 1.15 / Math.sin(Math.min(half, hw)), 260, 1700) : s.d * fit();
-  const el = Math.max(0.08, Math.min(s.el, Math.asin(THREE.MathUtils.clamp((CAM_TOP - s.z) / d, -1, 1))));
+  const s = shots[i], d = s.R ? s.d : s.d * fit();
+  const el = s.R ? s.el : Math.max(0.08, Math.min(s.el, Math.asin(THREE.MathUtils.clamp((CAM_TOP - s.z) / d, -1, 1))));
   return { x: s.x, y: s.y, z: s.z, d, el, az: s.az + DRIFT * Math.max(0, Ts - (s.start ?? Ts)) };
 }
 // How many crane masts stand in front of a shot's work: a mast counts when it is nearer the camera than the
@@ -1989,27 +2034,33 @@ function mastsInWay(s) {
 const anchorCam = new THREE.PerspectiveCamera();
 function groupAnchor(K) {
   if (!shots) buildShots();
-  const i = Math.max(0, PHASES.findLastIndex(p => p.t0 <= K.t0)), P = shotPose(i, shots[i].start);
+  // only members that are in place early in the group: the callout appears when its member lands, so it
+  // never points at a place where nothing stands yet
+  const early = K.items.filter(it => it.t1 <= K.t0 + Math.max(0.6, (K.done - K.t0) * 0.4));
+  const pool = early.length ? early : K.items;
+  const i = segAt(Math.min(...pool.map(it => it.t0))), P = shotPose(i, shots[i].start + 2);
   const T = new THREE.Vector3(P.x, P.y, P.z), C = new THREE.Vector3(P.x + P.d * Math.cos(P.el) * Math.cos(P.az), P.y + P.d * Math.cos(P.el) * Math.sin(P.az), P.z + P.d * Math.sin(P.el));
   anchorCam.fov = camera.fov; anchorCam.aspect = camera.aspect; anchorCam.near = 1; anchorCam.far = 10000; anchorCam.up.set(0, 0, 1);
   anchorCam.position.copy(C); anchorCam.lookAt(T); anchorCam.updateMatrixWorld(); anchorCam.updateProjectionMatrix();
   const v = new THREE.Vector3(), cands = [];
-  for (const it of K.items) {
+  for (const it of pool) {
     const pa = it.mesh.geometry.attributes.position; if (!pa || !pa.count) continue;
     const m = new THREE.Vector3(); for (let k = 0; k < pa.count; k++) m.add(v.fromBufferAttribute(pa, k)); m.divideScalar(pa.count);
     let on = null, bd = Infinity; for (let k = 0; k < pa.count; k++) { v.fromBufferAttribute(pa, k); const d = v.distanceToSquared(m); if (d < bd) { bd = d; on = v.clone(); } }
     const s = on.clone().project(anchorCam);
     const a = new THREE.Vector3(...it.o.min).project(anchorCam), b = new THREE.Vector3(...it.o.max).project(anchorCam);
-    cands.push({ on, sx: s.x, sy: s.y, depth: on.distanceTo(C), len: Math.hypot(a.x - b.x, a.y - b.y) });
+    cands.push({ it, on, sx: s.x, sy: s.y, depth: on.distanceTo(C), len: Math.hypot(a.x - b.x, a.y - b.y) });
   }
-  if (!cands.length) return K.items[0]?.c || T;
+  if (!cands.length) return { on: K.items[0]?.c || T, it: K.items[0] };
   const depths = cands.map(c => c.depth).sort((x, y) => x - y), nearCut = depths[Math.floor((depths.length - 1) * 0.4)];
   const score = (c) => {
-    if (Math.abs(c.sx) > 0.7 || Math.abs(c.sy) > 0.7) return -1; // out of the frame
+    if (Math.abs(c.sx) > 0.7 || Math.abs(c.sy) > 0.65) return -1; // out of the frame
+    if (c.sx < -0.25 && c.sy > 0.3) return -0.5; // under the title
     const r = Math.hypot(c.sx, c.sy);
-    return Math.min(c.len, 0.6) * (c.depth <= nearCut ? 1 : 0.25) * (1 - Math.min(1, Math.abs(r - 0.35) / 0.35) * 0.7);
+    return Math.min(c.len, 0.5) * (c.depth <= nearCut ? 1 : 0.25) * (1 - Math.min(1, Math.abs(r - 0.3) / 0.3) * 0.6);
   };
-  return cands.reduce((a, c) => score(c) > score(a) ? c : a).on;
+  const best = cands.reduce((a, c) => score(c) > score(a) ? c : a);
+  return { on: best.on, it: best.it };
 }
 const camT = new THREE.Vector3(), camP = new THREE.Vector3();
 function guideCamera(ph, dt, tb, Ts) {
@@ -2023,7 +2074,7 @@ function guideCamera(ph, dt, tb, Ts) {
       const a = shotPose(cp.cam - 1, cp.T0), b = shotPose(cp.cam, cp.T1), u = smoother((Ts - cp.T0) / cp.w);
       P = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u, d: Math.exp(Math.log(a.d) + (Math.log(b.d) - Math.log(a.d)) * u),
         el: a.el + (b.el - a.el) * u, az: a.az + wrapPi(b.az - a.az) * u };
-    } else P = shotPose(Math.max(0, PHASES.findLastIndex(p => p.t0 <= tb)), Ts);
+    } else P = shotPose(segAt(tb), Ts);
   }
   camT.set(P.x, P.y, P.z);
   camP.set(P.x + P.d * Math.cos(P.el) * Math.cos(P.az), P.y + P.d * Math.cos(P.el) * Math.sin(P.az), P.z + P.d * Math.sin(P.el));
@@ -2653,10 +2704,9 @@ function updateCallouts(tb, Ts, dt) {
       coSum.set(0, 0, 0); let n = 0;
       if (K.shown) { for (const s of K.slabs) if (Ts >= (s.d0 ?? s.s0) && Ts <= s.s1 + 0.6) { const c = slabCentre(s); if (c) { coSum.add(c); n++; } } }
       else if (tb >= K.t0 - 0.2 && tb <= K.done + 1.5) {
-        if (K.items.some(it => tb >= it.t0 && tb <= it.t1 + 1.2)) {
-          if (!K.coAnchor) K.coAnchor = groupAnchor(K); // fixed per group, so the callout holds still
-          coSum.copy(K.coAnchor); n = 1;
-        }
+        if (!K.coAnchor) K.coAnchor = groupAnchor(K); // fixed per group, so the callout holds still
+        // from the moment its member is in place until the group is done
+        if (tb >= K.coAnchor.it.t1 - 0.1 && K.items.some(it => tb >= it.t0 && tb <= it.t1 + 1.2)) { coSum.copy(K.coAnchor.on); n = 1; }
       }
       if (n) {
         coV.copy(coSum).divideScalar(n).project(camera);
@@ -2773,14 +2823,17 @@ function frame() {
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
-addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+  shots = null; for (const K of KEY) K.coAnchor = null; // the shots are framed for the picture's shape
+});
 $('#load').style.opacity = 0; setTimeout(() => $('#load').remove(), 700);
 window.__sa = { setT: (t) => { T = Math.min(SHOW_TOTAL, Math.max(0, t)); }, PHASES, items, setPlaying, cranes, planStats, buildTime, showTime, PAUSES, SHOW_TOTAL,
   look: (x, y, z, cx, cy, cz) => { userCam = true; controls.autoRotate = false; controls.target.set(x, y, z); camera.position.set(cx, cy, cz); controls.update(); },
   cam: () => { const tb = buildTime(T), bx = focusOf(tb, T, null), r = (v) => Math.round(v * 100) / 100;
     const c = bx ? bx.getCenter(new THREE.Vector3()).project(camera) : null;
     return { T: r(T), title: $('#title').textContent, ndc: c && [r(c.x), r(c.y)], dist: Math.round(camera.position.distanceTo(controls.target)) }; },
-  soldierCut, soldierPos, KEY, iso, setPaint: (m) => { paintMode = m; $('#paint').value = m; }, DERIVED, decks };
+  soldierCut, soldierPos, KEY, iso, camera, controls, V3: THREE.Vector3, setPaint: (m) => { paintMode = m; $('#paint').value = m; }, DERIVED, decks };
 frame();
 </script>
 <script>
