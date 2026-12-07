@@ -657,6 +657,44 @@ for (const it of byPhase.core) {
 // three spliced lifts, with the H-beam heads set last. Only then are both struts poured around the
 // completed steel, with the concrete heads cast last.
 const SPLICES = 3;
+// Where a horizontal plane at height z cuts a mesh: the points on its edges, in plan. The middle of their
+// extremes is the member's centre at that height (for a raked round column, the middle of its ellipse).
+function sliceAt(geo, z) {
+  const pa = geo.attributes.position, ix = geo.index, n = ix ? ix.count : pa.count, g = (k) => ix ? ix.getX(k) : k, pts = [];
+  for (let t = 0; t < n; t += 3) for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) {
+    const A = g(t + a), B = g(t + b), za = pa.getZ(A), zb = pa.getZ(B);
+    if ((za - z) * (zb - z) > 0 || za === zb) continue;
+    const f = (z - za) / (zb - za);
+    pts.push([pa.getX(A) + (pa.getX(B) - pa.getX(A)) * f, pa.getY(A) + (pa.getY(B) - pa.getY(A)) * f]);
+  }
+  return pts;
+}
+function sliceMid(geo, z) {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [x, y] of sliceAt(geo, z)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  return x0 < Infinity ? new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, z) : null;
+}
+// The model's H-beams run straight up their struts' rake, while the concrete round them drifts a little
+// sideways along its length (about two and a half feet at the foot). The steel is set on the concrete's
+// own centreline, so it stands in the middle of the column it is cast into; the stub on its head moves with it.
+for (const st of byPhase.cores.filter(i => i.sub === 'strut')) {
+  const sl = byPhase.cores.filter(i => i.sub === 'strutsteel').sort((a, b) => Math.abs(a.c.y - st.c.y) - Math.abs(b.c.y - st.c.y))[0];
+  if (!sl) continue;
+  const zA = Math.max(st.o.min[2], sl.o.min[2]) + 12, zB = Math.min(st.o.max[2], sl.o.max[2]) - 8;
+  const cA = sliceMid(st.mesh.geometry, zA), cB = sliceMid(st.mesh.geometry, zB), sA = sliceMid(sl.mesh.geometry, zA), sB = sliceMid(sl.mesh.geometry, zB);
+  if (!cA || !cB || !sA || !sB) continue;
+  const dA = cA.clone().sub(sA), dB = cB.clone().sub(sB), shift = (z) => dA.clone().lerp(dB, (z - zA) / (zB - zA));
+  const move = (it, fixedZ) => {
+    const pa = it.mesh.geometry.attributes.position;
+    for (let k = 0; k < pa.count; k++) { const d = shift(fixedZ ?? pa.getZ(k)); pa.setXY(k, pa.getX(k) + d.x, pa.getY(k) + d.y); }
+    pa.needsUpdate = true; it.mesh.geometry.computeBoundingBox(); it.mesh.geometry.computeBoundingSphere();
+    const bb = it.mesh.geometry.boundingBox; it.o.min = bb.min.toArray(); it.o.max = bb.max.toArray();
+    it.c.x = (bb.min.x + bb.max.x) / 2; it.c.y = (bb.min.y + bb.max.y) / 2;
+  };
+  move(sl);
+  const top = sl.o.max[2];
+  for (const h of byPhase.cores.filter(i => i.sub === 'head' && i.o.min[2] >= top - 1 && i.o.min[0] < sl.o.min[0] + 6 && Math.abs(i.c.y - sl.c.y) < 4)) move(h, top);
+}
 {
   const pc = P.core, A = pc.t0, D = pc.d; // alongside the core's climb
   const steel = byPhase.cores.filter(i => i.sub === 'strutsteel').sort((a, b) => a.c.y - b.c.y);
@@ -1514,17 +1552,17 @@ const timeAtHeight = (it, z) => { // when the strut's climbing form passes heigh
   return hi;
 };
 for (const it of strutIts) {
-  const pos = it.mesh.geometry.attributes.position;
-  const b = V3(), t = V3(); let nb = 0, nt = 0;
-  for (let i = 0; i < pos.count; i++) {
-    const z = pos.getZ(i);
-    if (z < it.o.min[2] + 4) { b.x += pos.getX(i); b.y += pos.getY(i); b.z += z; nb++; }
-    if (z > it.o.max[2] - 4) { t.x += pos.getX(i); t.y += pos.getY(i); t.z += z; nt++; }
-  }
-  b.divideScalar(nb); t.divideScalar(nt);
-  const dir = t.clone().sub(b).normalize();
-  const r = (it.o.max[1] - it.o.min[1]) / 2;
-  it.axis = { b, t, dir, r, at: (z) => b.clone().addScaledVector(dir, (z - b.z) / dir.z) };
+  // the centreline through the middles of two horizontal sections, clear of the raked ends (an average of the
+  // end vertices leans off the axis, since the ends are cut on a slope and their vertices bunch to one side)
+  const zA = it.o.min[2] + 15, zB = it.o.max[2] - 10, cA = sliceMid(it.mesh.geometry, zA), cB = sliceMid(it.mesh.geometry, zB);
+  const dir = cB.clone().sub(cA).normalize(), along = (z) => cA.clone().addScaledVector(dir, (z - cA.z) / dir.z);
+  const b = along(it.o.min[2] + 4), t = along(it.o.max[2] - 2);
+  // the radius: half the section's width square to the rake, in plan (its width along the rake is stretched)
+  const nl = Math.hypot(dir.x, dir.y) || 1, nx = -dir.y / nl, ny = dir.x / nl;
+  let lo = Infinity, hi = -Infinity;
+  for (const [x, y] of sliceAt(it.mesh.geometry, zA)) { const w = (x - cA.x) * nx + (y - cA.y) * ny; lo = Math.min(lo, w); hi = Math.max(hi, w); }
+  const r = (hi - lo) / 2;
+  it.axis = { b, t, dir, r, at: along };
   // shoring towers under the overhanging face, every 45 ft or so of height
   const under = r / Math.sqrt(1 - dir.z * dir.z) + 0.6; // vertical drop from axis to the underside
   for (const zA of [140, 160, 185, 205, 228]) {
