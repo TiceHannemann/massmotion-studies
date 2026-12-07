@@ -234,7 +234,7 @@ const PHASES = [
     desc: 'The second shell wraps the first: primary group, then secondary group.' },
   { k: 'shell3', step: 8, d: 9, view: [270, -165, 260, 1200, 0.38],
     desc: 'The third shell goes on outside the second: primary group, then secondary group.' },
-  { k: 'floors', step: 9, d: 8, view: [290, -165, 240, 1050, 0.5],
+  { k: 'floors', step: 9, d: 8, inside: true, view: [290, -165, 240, 1050, 0.5],
     desc: 'The secondary truss members complete the deck truss, then the floor beam groups go in at 205, 235 and 277 ft. Each floor is decked and its slab poured immediately after its beams are in, so the crews have a floor to work from before the next steel goes up.' },
   { k: 'extras', step: 10, d: 8, view: [250, -170, 220, 1250, 0.42],
     desc: 'The extra trusses go in on shoring towers, with their sub-framing, then the vent trusses. The slabs on the extra trusses are decked and poured as soon as they are framed.' },
@@ -245,7 +245,7 @@ const PHASES = [
   { k: 'skylight', step: 13, d: 6, view: [270, -165, 290, 1150, 0.6],
     desc: 'The skylight framing and the ETFE frame go in.' },
   // the timber goes in last, once all the steel around it is up
-  { k: 'pavilion', step: 14, d: 5, view: [300, -170, 220, 900, 0.46],
+  { k: 'pavilion', step: 14, d: 5, inside: true, view: [300, -170, 220, 900, 0.46],
     desc: 'The glulam dome goes up inside the finished steel: the main-beam group first, then the hoops, then the timber floor on its crown.' },
   { k: 'landscape', step: 15, d: 7, view: [260, -165, 220, 1300, 0.38],
     desc: 'Shoring is struck, the cranes are dismantled, and the basement is backfilled under a landscaped plaza.' },
@@ -1818,9 +1818,9 @@ function setPlaying(v) { playing = v; $('#play').innerHTML = v ? ICON.pause : IC
 setPlaying(true);
 $('#play').onclick = () => setPlaying(!playing);
 $('#speed').onchange = (e) => speed = +e.target.value;
-$('#orbit').onclick = (e) => { follow = !follow; userCam = false; e.currentTarget.setAttribute('aria-pressed', follow); };
+$('#orbit').onclick = (e) => { follow = !follow; userCam = false; camRecover = 1.5; e.currentTarget.setAttribute('aria-pressed', follow); };
 $('#cut').onclick = (e) => { cutaway = !cutaway; e.currentTarget.setAttribute('aria-pressed', cutaway); };
-$('#reset').onclick = () => { userCam = false; };
+$('#reset').onclick = () => { userCam = false; camRecover = 1.5; };
 addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'SELECT') { e.preventDefault(); setPlaying(!playing); } });
 controls.addEventListener('start', () => { userCam = true; });
 
@@ -1880,33 +1880,85 @@ function focusOf(tb, Ts, pile) {
   if (pile) { focusBox.expandByPoint(focusTmp.set(pile[0] - 25, pile[1] - 25, FLOOR)); focusBox.expandByPoint(focusTmp.set(pile[0] + 25, pile[1] + 25, FLOOR + 30)); }
   return focusBox.isEmpty() ? null : focusBox;
 }
-const camAim = { t: new THREE.Vector3(), d: 800, el: 0.5, az: -2.25, ready: false };
 const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-function guideCamera(ph, dt, tb, Ts, pile) {
-  if (userCam) return;
-  const [vx, vy, vz, vd, el] = ph.view;
-  const box = follow ? focusOf(tb, Ts, pile) : null;
-  let gx = vx, gy = vy, gz = vz, gd = vd * fit(), gaz = camAim.az;
-  if (box) {
-    box.getCenter(focusTmp); gx = focusTmp.x; gy = focusTmp.y; gz = focusTmp.z;
-    const R = Math.max(22, box.getSize(focusTmp).length() / 2);
-    // distance that frames a sphere of radius R in the narrower of the two view angles, with a margin
-    const half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
-    gd = THREE.MathUtils.clamp(R * 1.35 / Math.sin(Math.min(half, hw)), 300, 2400); // never so close the site around it is lost
-    const ox = gx - site.x, oy = gy - site.y;
-    if (Math.hypot(ox, oy) > 60) gaz = Math.atan2(oy, ox) - 0.35; // stand outside the work, a little to one side
+// The planned camera. Made for the film, where nobody can turn the view, so it is worked out ahead from
+// the timeline rather than chasing the work frame by frame: the same moment always gets the same shot.
+// Each step opens and closes on a wide shot, turned to the side of the building where the step's work is,
+// so the viewer sees where on the building it is going; in between, the camera pushes in on the members
+// arriving in the next second or so, framed by their robust middle and spread (a stray far-off member does
+// not zoom the shot out), and turns to stand outside them. Every part of the path is smoothed over about a
+// second, so moves start a moment before the pieces arrive and nothing jerks.
+const CAM_DT = 0.1;
+let camTrack = null, camRecover = 0;
+function gauss(a, sigma, angle) { // centred Gaussian smoothing of a sampled track
+  const r = Math.ceil(sigma * 3), w = []; for (let k = -r; k <= r; k++) w.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
+  const out = new Float64Array(a.length);
+  for (let i = 0; i < a.length; i++) { let s = 0, ws = 0; for (let k = -r; k <= r; k++) { const j = Math.min(a.length - 1, Math.max(0, i + k)); s += a[j] * w[k + r]; ws += w[k + r]; } out[i] = s / ws; }
+  return out;
+}
+function buildCamTrack() {
+  const N = Math.ceil(SHOW_TOTAL / CAM_DT) + 1;
+  const fx = new Float64Array(N), fy = new Float64Array(N), fz = new Float64Array(N), fR = new Float64Array(N), has = new Uint8Array(N), faz = new Float64Array(N).fill(NaN);
+  const med = (v) => { v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+  for (let i = 0; i < N; i++) {
+    const Ts = i * CAM_DT, tb = buildTime(Ts), p = pauseAt(Ts), pts = [];
+    if (p) { const s = p.s; pts.push([(s.min[0] + s.max[0]) / 2, (s.min[1] + s.max[1]) / 2, (s.min[2] + s.max[2]) / 2, Math.hypot(s.max[0] - s.min[0], s.max[1] - s.min[1]) / 2]); }
+    else for (const it of items) {
+      if (it.t0 === undefined || it.mode === 'fade' || it.phase === 'landscape' || tb < it.t0 - 1.0 || tb > it.t1 + 0.3) continue;
+      const o = it.o; pts.push([it.c.x, it.c.y, it.c.z, Math.hypot(o.max[0] - o.min[0], o.max[1] - o.min[1], o.max[2] - o.min[2]) / 2]);
+    }
+    if (!pts.length) continue;
+    const cx = med(pts.map(q => q[0])), cy = med(pts.map(q => q[1])), cz = med(pts.map(q => q[2]));
+    const ds = pts.map(q => Math.hypot(q[0] - cx, q[1] - cy, q[2] - cz) + q[3] * 0.5).sort((a, b) => a - b);
+    fx[i] = cx; fy[i] = cy; fz[i] = cz; fR[i] = Math.max(25, ds[Math.floor((ds.length - 1) * 0.85)]); has[i] = 1;
+    if (Math.hypot(cx - site.x, cy - site.y) > 50) faz[i] = Math.atan2(cy - site.y, cx - site.x) - 0.35; // outside the work, a little to one side
   }
-  // the aim moves first and smoothly, the camera then eases after it, so a busy moment does not jerk the view
-  if (!camAim.ready) { camAim.t.set(gx, gy, gz); camAim.d = gd; camAim.el = el; camAim.ready = true; }
-  const ka = 1 - Math.exp(-dt * 1.6);
-  camAim.t.lerp(focusTmp.set(gx, gy, gz), ka); camAim.d += (gd - camAim.d) * ka; camAim.el += (el - camAim.el) * ka;
-  camAim.az += wrapPi(gaz - camAim.az) * (1 - Math.exp(-dt * 0.3));
-  const k = 1 - Math.exp(-dt * 1.4);
-  controls.target.lerp(camAim.t, k);
-  const off = camera.position.clone().sub(controls.target);
-  const r = off.length(), curEl = Math.asin(off.z / r), curAz = Math.atan2(off.y, off.x);
-  const nr = r + (camAim.d - r) * k, ne = curEl + (camAim.el - curEl) * k, na = curAz + wrapPi(camAim.az - curAz) * k;
-  camera.position.set(controls.target.x + nr * Math.cos(ne) * Math.cos(na), controls.target.y + nr * Math.cos(ne) * Math.sin(na), controls.target.z + nr * Math.sin(ne));
+  // gaps (no work arriving) hold the nearest focus so smoothing does not drag the camera to the origin
+  const first = has.indexOf(1);
+  const fill = (a, ok) => { let last = first; for (let i = 0; i < N; i++) { if (ok(i)) last = i; else if (last >= 0) a[i] = a[last]; } };
+  for (const a of [fx, fy, fz, fR]) fill(a, i => has[i]);
+  { let a0 = -2.25; for (let i = 0; i < N; i++) { if (Number.isNaN(faz[i])) faz[i] = a0; else { faz[i] = a0 + wrapPi(faz[i] - a0); a0 = faz[i]; } } } // unwrapped
+  // per step: the wide shot faces the step's work, and the close-up fades in after its start and out before its end
+  const wAz = new Float64Array(N), wGt = new Float64Array(N);
+  for (const S of STEPS) {
+    const i0 = Math.max(0, Math.floor(S.T0 / CAM_DT)), i1 = Math.min(N - 1, Math.ceil(S.T1 / CAM_DT));
+    let sx = 0, sy = 0; for (let i = i0; i <= i1; i++) if (has[i]) { sx += Math.cos(faz[i]); sy += Math.sin(faz[i]); }
+    const stepAz = sx || sy ? Math.atan2(sy, sx) : faz[i0], L = S.T1 - S.T0, inT = Math.min(2.4, L * 0.3), outT = Math.min(1.8, L * 0.22);
+    for (let i = i0; i <= i1; i++) {
+      const Ts = i * CAM_DT;
+      wAz[i] = faz[i] + wrapPi(stepAz - faz[i]);
+      wGt[i] = has[i] ? ease((Ts - S.T0) / inT) * (1 - ease((Ts - (S.T1 - outT)) / outT)) : 0;
+    }
+  }
+  const sm = (a, s) => gauss(a, s / CAM_DT);
+  const w = sm(wGt, 0.5);
+  // the turn: towards the step's facing on the wide shots, the work's own side on the close-ups
+  const az = new Float64Array(N); for (let i = 0; i < N; i++) az[i] = wAz[i] + (faz[i] - wAz[i]) * wGt[i];
+  camTrack = { N, x: sm(fx, 0.9), y: sm(fy, 0.9), z: sm(fz, 0.9), R: sm(fR, 1.1), az: sm(az, 1.6), w };
+}
+function trackAt(a, Ts) { const f = Math.min(camTrack.N - 1.001, Math.max(0, Ts / CAM_DT)), i = Math.floor(f); return a[i] + (a[i + 1] - a[i]) * (f - i); }
+const camT = new THREE.Vector3(), camP = new THREE.Vector3();
+function guideCamera(ph, dt, tb, Ts) {
+  if (userCam) return;
+  if (!camTrack) buildCamTrack();
+  // the wide shot is the stage's own overview, eased between stages
+  const pi = PHASES.indexOf(ph), nx = PHASES[pi + 1], u = nx ? ease((tb - (nx.t0 - 1.5)) / 1.5) : 0;
+  const v = ph.view.map((x, k) => nx ? x + (nx.view[k] - x) * u : x);
+  const half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
+  let tx = v[0], ty = v[1], tz = v[2], d = v[3] * fit(), el = v[4], az = follow ? trackAt(camTrack.az, Ts) : -2.25;
+  if (follow) {
+    const w = trackAt(camTrack.w, Ts), R = trackAt(camTrack.R, Ts);
+    const dd = THREE.MathUtils.clamp(R * 1.45 / Math.sin(Math.min(half, hw)), 220, 1600); // frames the work with a margin
+    tx += (trackAt(camTrack.x, Ts) - tx) * w; ty += (trackAt(camTrack.y, Ts) - ty) * w; tz += (trackAt(camTrack.z, Ts) - tz) * w;
+    d = Math.exp(Math.log(d) + (Math.log(dd) - Math.log(d)) * w); // zoom moves at an even pace in and out
+    el += (Math.max(el, 0.5) - el) * w * 0.5; // a little more from above on the close-ups, to read the plan of the work
+  }
+  camT.set(tx, ty, tz);
+  camP.set(tx + d * Math.cos(el) * Math.cos(az), ty + d * Math.cos(el) * Math.sin(az), tz + d * Math.sin(el));
+  if (camRecover > 0) { // after the viewer hands the camera back, glide onto the path
+    camRecover = Math.max(0, camRecover - dt); const k = 1 - Math.exp(-dt * 3);
+    controls.target.lerp(camT, k); camera.position.lerp(camP, k);
+  } else { controls.target.copy(camT); camera.position.copy(camP); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2296,7 +2348,11 @@ function paint(T, Ts) { // T: build time, Ts: displayed time
   // isolation fades groups well back; otherwise, while a group goes up, everything else already built
   // steps back a little so the new members read
   const live = new Set(KEY.filter(K => { const t = K.shown ? Ts : T; return t >= K.t0 && t < K.done + 0.6; }));
-  const opOf = (K) => iso.size ? (!K || iso.has(K) || K.core ? 1 : 0.07) : (!live.size || !K || live.has(K) ? 1 : 0.68);
+  // when the work is inside the building (floor beams, the glulam dome) the steel around it steps much
+  // further back, eased in and out over a second, so the camera sees through to it
+  const ph = PHASES.findLast(p => p.t0 <= T) || PHASES[0];
+  const inW = ph.inside ? ease((T - ph.t0) / 1) * (1 - ease((T - (ph.t1 - 1)) / 1)) : 0, back = 0.68 + (0.2 - 0.68) * inW;
+  const opOf = (K) => iso.size ? (!K || iso.has(K) || K.core ? 1 : 0.07) : (!live.size || !K || live.has(K) ? 1 : back);
   for (const it of items) {
     const K = it.key, m = it.mesh.material;
     if (K && it.mesh.visible) {
