@@ -1129,7 +1129,13 @@ const slabTime = new Map(); // voxel → when its slab's metal deck goes down
 // The build clock. Everything the planner schedules (steel, cranes, shoring, the garage) runs on build
 // time; the timeline the viewer sees adds a hold for each slab pour, during which build time stands
 // still and only the pour moves. So no group goes up while a floor is being decked and poured.
-const PAUSES = ALL_SLABS.map(s => ({ s, tb: s.tDeck, w: s.pourW + 0.5 })).sort((a, b) => a.tb - b.tb || a.s.min[2] - b.s.min[2]);
+// The camera has holds of its own: at the start of each stage the build stands still while the camera
+// moves to the stage's shot, so nothing goes in until the move is complete.
+const CAM_MOVE = 2.6;
+const PAUSES = [
+  ...ALL_SLABS.map(s => ({ s, tb: s.tDeck, w: s.pourW + 0.5 })),
+  ...PHASES.slice(1).map((ph, i) => ({ s: null, cam: i + 1, tb: ph.t0, w: CAM_MOVE })),
+].sort((a, b) => a.tb - b.tb || (a.s ? 1 : 0) - (b.s ? 1 : 0) || (a.s && b.s ? a.s.min[2] - b.s.min[2] : 0));
 { let acc = 0; for (const p of PAUSES) { p.T0 = p.tb + acc; acc += p.w; p.T1 = p.T0 + p.w; } }
 const SHOW_TOTAL = TOTAL + PAUSES.reduce((a, p) => a + p.w, 0);
 function buildTime(Ts) { // displayed time -> build time
@@ -1142,7 +1148,8 @@ function showTime(tb) { // build time -> displayed time (a hold at tb starts at 
   for (const p of PAUSES) { if (p.tb < tb) shift += p.w; else break; }
   return tb + shift;
 }
-const pauseAt = (Ts) => PAUSES.find(p => Ts >= p.T0 && Ts < p.T1);
+const pauseAt = (Ts) => PAUSES.find(p => p.s && Ts >= p.T0 && Ts < p.T1); // a pour hold
+const camPauseAt = (Ts) => PAUSES.find(p => p.cam && Ts >= p.T0 && Ts < p.T1); // a camera move
 // When each voxel is first occupied
 const cellTime = new Map();
 for (const it of items) {
@@ -1230,7 +1237,7 @@ for (const req of shoreReqs) {
 }
 for (const req of shoreReqs) for (const it of req.its || [req.it]) if (!it.towered) it.shore = false; // no clear spot for a tower
 // a tower is never half-raised through a pour hold: one that would be is raised before the hold
-for (const s of shores) for (const p of PAUSES) if (p.tb > s.tUp - 0.01 && p.tb < s.tUp + 1.45) s.tUp = p.tb - 1.5;
+for (const s of shores) for (const p of PAUSES) if (p.s && p.tb > s.tUp - 0.01 && p.tb < s.tUp + 1.45) s.tUp = p.tb - 1.5;
 planStats.extraTowers = shoreReqs.filter(r => r.extra && r.built).length + ' of ' + shoreReqs.filter(r => r.extra).length;
 // one tower per spot, struck in order once the outer shell grid is closed
 shores.sort((a, b) => a.x - b.x);
@@ -1662,7 +1669,7 @@ function addPick(c, pk) {
 const canTake = (c, t0, t1, x, y) => {
   const r = Math.hypot(x - c.x, y - c.y);
   // no lift may run through a pour hold, or its load would hang over the pour while the build waits
-  if (PAUSES.some(p => p.tb > t0 - TRAVEL - RET_MIN && p.tb < t1 + HOLD + RET_MIN)) return false;
+  if (PAUSES.some(p => p.s && p.tb > t0 - TRAVEL - RET_MIN && p.tb < t1 + HOLD + RET_MIN)) return false;
   return r < c.jib - 8 && r > 30 && t0 - TRAVEL >= c.ready && t0 - TRAVEL >= c.free + RET_MIN && t1 + HOLD < c.down;
 };
 // Rebar cages for the core (crane A) and struts (crane B) while they climb
@@ -1881,80 +1888,59 @@ function focusOf(tb, Ts, pile) {
   return focusBox.isEmpty() ? null : focusBox;
 }
 const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-// The planned camera. Made for the film, where nobody can turn the view, so it is worked out ahead from
-// the timeline rather than chasing the work frame by frame: the same moment always gets the same shot.
-// Each step opens and closes on a wide shot, turned to the side of the building where the step's work is,
-// so the viewer sees where on the building it is going; in between, the camera pushes in on the members
-// arriving in the next second or so, framed by their robust middle and spread (a stray far-off member does
-// not zoom the shot out), and turns to stand outside them. Every part of the path is smoothed over about a
-// second, so moves start a moment before the pieces arrive and nothing jerks.
-const CAM_DT = 0.1;
-let camTrack = null, camRecover = 0;
-function gauss(a, sigma, angle) { // centred Gaussian smoothing of a sampled track
-  const r = Math.ceil(sigma * 3), w = []; for (let k = -r; k <= r; k++) w.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
-  const out = new Float64Array(a.length);
-  for (let i = 0; i < a.length; i++) { let s = 0, ws = 0; for (let k = -r; k <= r; k++) { const j = Math.min(a.length - 1, Math.max(0, i + k)); s += a[j] * w[k + r]; ws += w[k + r]; } out[i] = s / ws; }
-  return out;
-}
-function buildCamTrack() {
-  const N = Math.ceil(SHOW_TOTAL / CAM_DT) + 1;
-  const fx = new Float64Array(N), fy = new Float64Array(N), fz = new Float64Array(N), fR = new Float64Array(N), has = new Uint8Array(N), faz = new Float64Array(N).fill(NaN);
+// The planned camera, made for the film, where nobody can turn the view. It is a sequence of still shots,
+// one per stage, each framing all of that stage's work (its members and the slabs poured in it) from the
+// open side of that work, so the viewer sees where on the building it goes and what goes there. Between
+// stages the build stands still while the camera moves, slowly and smoothly, to the next shot (CAM_MOVE,
+// a hold on the build clock), so nothing goes in until the move is complete. A turn between two shots is
+// held to sixty degrees, so the view never swings round; within a shot the camera drifts very slightly.
+let shots = null, camRecover = 0;
+const DRIFT = 0.006; // radians a second
+const smoother = (x) => { x = clamp01(x); return x * x * x * (x * (x * 6 - 15) + 10); };
+function buildShots() {
   const med = (v) => { v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
-  for (let i = 0; i < N; i++) {
-    const Ts = i * CAM_DT, tb = buildTime(Ts), p = pauseAt(Ts), pts = [];
-    if (p) { const s = p.s; pts.push([(s.min[0] + s.max[0]) / 2, (s.min[1] + s.max[1]) / 2, (s.min[2] + s.max[2]) / 2, Math.hypot(s.max[0] - s.min[0], s.max[1] - s.min[1]) / 2]); }
-    else for (const it of items) {
-      if (it.t0 === undefined || it.mode === 'fade' || it.phase === 'landscape' || tb < it.t0 - 1.0 || tb > it.t1 + 0.3) continue;
+  let prevAz = -2.25;
+  shots = PHASES.map((ph, i) => {
+    const pts = [], v = ph.view;
+    for (const it of items) if (it.t0 !== undefined && it.mode !== 'fade' && it.phase !== 'landscape' && it.t0 >= ph.t0 - 0.05 && it.t0 < ph.t1) {
       const o = it.o; pts.push([it.c.x, it.c.y, it.c.z, Math.hypot(o.max[0] - o.min[0], o.max[1] - o.min[1], o.max[2] - o.min[2]) / 2]);
     }
-    if (!pts.length) continue;
-    const cx = med(pts.map(q => q[0])), cy = med(pts.map(q => q[1])), cz = med(pts.map(q => q[2]));
-    const ds = pts.map(q => Math.hypot(q[0] - cx, q[1] - cy, q[2] - cz) + q[3] * 0.5).sort((a, b) => a - b);
-    fx[i] = cx; fy[i] = cy; fz[i] = cz; fR[i] = Math.max(25, ds[Math.floor((ds.length - 1) * 0.85)]); has[i] = 1;
-    if (Math.hypot(cx - site.x, cy - site.y) > 50) faz[i] = Math.atan2(cy - site.y, cx - site.x) - 0.35; // outside the work, a little to one side
-  }
-  // gaps (no work arriving) hold the nearest focus so smoothing does not drag the camera to the origin
-  const first = has.indexOf(1);
-  const fill = (a, ok) => { let last = first; for (let i = 0; i < N; i++) { if (ok(i)) last = i; else if (last >= 0) a[i] = a[last]; } };
-  for (const a of [fx, fy, fz, fR]) fill(a, i => has[i]);
-  { let a0 = -2.25; for (let i = 0; i < N; i++) { if (Number.isNaN(faz[i])) faz[i] = a0; else { faz[i] = a0 + wrapPi(faz[i] - a0); a0 = faz[i]; } } } // unwrapped
-  // per step: the wide shot faces the step's work, and the close-up fades in after its start and out before its end
-  const wAz = new Float64Array(N), wGt = new Float64Array(N);
-  for (const S of STEPS) {
-    const i0 = Math.max(0, Math.floor(S.T0 / CAM_DT)), i1 = Math.min(N - 1, Math.ceil(S.T1 / CAM_DT));
-    let sx = 0, sy = 0; for (let i = i0; i <= i1; i++) if (has[i]) { sx += Math.cos(faz[i]); sy += Math.sin(faz[i]); }
-    const stepAz = sx || sy ? Math.atan2(sy, sx) : faz[i0], L = S.T1 - S.T0, inT = Math.min(2.4, L * 0.3), outT = Math.min(1.8, L * 0.22);
-    for (let i = i0; i <= i1; i++) {
-      const Ts = i * CAM_DT;
-      wAz[i] = faz[i] + wrapPi(stepAz - faz[i]);
-      wGt[i] = has[i] ? ease((Ts - S.T0) / inT) * (1 - ease((Ts - (S.T1 - outT)) / outT)) : 0;
+    for (const p of PAUSES) if (p.s && p.tb >= ph.t0 && p.tb < ph.t1) { const s = p.s; pts.push([(s.min[0] + s.max[0]) / 2, (s.min[1] + s.max[1]) / 2, (s.min[2] + s.max[2]) / 2, Math.hypot(s.max[0] - s.min[0], s.max[1] - s.min[1]) / 2]); }
+    let shot;
+    if (pts.length < 2) shot = { x: v[0], y: v[1], z: v[2], R: 0, d: v[3], el: v[4], az: prevAz }; // nothing to frame: the stage's composed overview
+    else {
+      const cx = med(pts.map(q => q[0])), cy = med(pts.map(q => q[1])), cz = med(pts.map(q => q[2]));
+      const ds = pts.map(q => Math.hypot(q[0] - cx, q[1] - cy, q[2] - cz) + q[3] * 0.6).sort((a, b) => a - b);
+      let az = prevAz;
+      if (Math.hypot(cx - site.x, cy - site.y) > 50) az = prevAz + THREE.MathUtils.clamp(wrapPi(Math.atan2(cy - site.y, cx - site.x) - 0.35 - prevAz), -1.05, 1.05);
+      shot = { x: cx, y: cy, z: cz, R: Math.max(30, ds[Math.floor((ds.length - 1) * 0.9)]), d: v[3], el: Math.max(v[4], 0.42), az };
     }
-  }
-  const sm = (a, s) => gauss(a, s / CAM_DT);
-  const w = sm(wGt, 0.5);
-  // the turn: towards the step's facing on the wide shots, the work's own side on the close-ups
-  const az = new Float64Array(N); for (let i = 0; i < N; i++) az[i] = wAz[i] + (faz[i] - wAz[i]) * wGt[i];
-  camTrack = { N, x: sm(fx, 0.9), y: sm(fy, 0.9), z: sm(fz, 0.9), R: sm(fR, 1.1), az: sm(az, 1.6), w };
+    prevAz = shot.az;
+    shot.start = i === 0 ? 0 : PAUSES.find(p => p.cam === i).T1;
+    return shot;
+  });
 }
-function trackAt(a, Ts) { const f = Math.min(camTrack.N - 1.001, Math.max(0, Ts / CAM_DT)), i = Math.floor(f); return a[i] + (a[i + 1] - a[i]) * (f - i); }
+function shotPose(i, Ts) {
+  const s = shots[i], half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
+  const d = s.R ? THREE.MathUtils.clamp(s.R * 1.4 / Math.sin(Math.min(half, hw)), 260, 1700) : s.d * fit();
+  return { x: s.x, y: s.y, z: s.z, d, el: s.el, az: s.az + DRIFT * Math.max(0, Ts - s.start) };
+}
 const camT = new THREE.Vector3(), camP = new THREE.Vector3();
 function guideCamera(ph, dt, tb, Ts) {
   if (userCam) return;
-  if (!camTrack) buildCamTrack();
-  // the wide shot is the stage's own overview, eased between stages
-  const pi = PHASES.indexOf(ph), nx = PHASES[pi + 1], u = nx ? ease((tb - (nx.t0 - 1.5)) / 1.5) : 0;
-  const v = ph.view.map((x, k) => nx ? x + (nx.view[k] - x) * u : x);
-  const half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
-  let tx = v[0], ty = v[1], tz = v[2], d = v[3] * fit(), el = v[4], az = follow ? trackAt(camTrack.az, Ts) : -2.25;
-  if (follow) {
-    const w = trackAt(camTrack.w, Ts), R = trackAt(camTrack.R, Ts);
-    const dd = THREE.MathUtils.clamp(R * 1.45 / Math.sin(Math.min(half, hw)), 220, 1600); // frames the work with a margin
-    tx += (trackAt(camTrack.x, Ts) - tx) * w; ty += (trackAt(camTrack.y, Ts) - ty) * w; tz += (trackAt(camTrack.z, Ts) - tz) * w;
-    d = Math.exp(Math.log(d) + (Math.log(dd) - Math.log(d)) * w); // zoom moves at an even pace in and out
-    el += (Math.max(el, 0.5) - el) * w * 0.5; // a little more from above on the close-ups, to read the plan of the work
+  if (!shots) buildShots();
+  let P;
+  if (!follow) { const v = ph.view; P = { x: v[0], y: v[1], z: v[2], d: v[3] * fit(), el: v[4], az: -2.25 }; }
+  else {
+    const cp = camPauseAt(Ts);
+    if (cp) { // moving between two shots while the build waits
+      const a = shotPose(cp.cam - 1, cp.T0), b = shotPose(cp.cam, cp.T1), u = smoother((Ts - cp.T0) / cp.w);
+      P = { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, z: a.z + (b.z - a.z) * u, d: Math.exp(Math.log(a.d) + (Math.log(b.d) - Math.log(a.d)) * u),
+        el: a.el + (b.el - a.el) * u, az: a.az + wrapPi(b.az - a.az) * u };
+    } else P = shotPose(Math.max(0, PHASES.findLastIndex(p => p.t0 <= tb)), Ts);
   }
-  camT.set(tx, ty, tz);
-  camP.set(tx + d * Math.cos(el) * Math.cos(az), ty + d * Math.cos(el) * Math.sin(az), tz + d * Math.sin(el));
+  camT.set(P.x, P.y, P.z);
+  camP.set(P.x + P.d * Math.cos(P.el) * Math.cos(P.az), P.y + P.d * Math.cos(P.el) * Math.sin(P.az), P.z + P.d * Math.sin(P.el));
   if (camRecover > 0) { // after the viewer hands the camera back, glide onto the path
     camRecover = Math.max(0, camRecover - dt); const k = 1 - Math.exp(-dt * 3);
     controls.target.lerp(camT, k); camera.position.lerp(camP, k);
