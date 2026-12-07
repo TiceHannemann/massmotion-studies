@@ -786,15 +786,26 @@ function drawScreenHUD(ctx, W, H, t) {
   if (tagsOn) drawTags(ctx, W, H, t, H / 1080);
 }
 // Callouts: every layer gets one while it arrives, a tag with a swatch of its material and a leader line to
-// the piece arriving nearest the middle of the arrivals. The four newest show; each fades in and out.
-const tagV = new THREE.Vector3();
+// one example piece of that layer: seen in the layer's own shot, on the near side of the layer (facing the
+// camera, not seen through the rest) and clear of the middle of the frame. Chosen once, so it holds still.
+const tagV = new THREE.Vector3(), tagCam = new THREE.PerspectiveCamera();
 function tagAnchor(st, t) {
-  if (st.anchor) return st.anchor; // chosen once per layer, so the callout holds still
-  const arr = st.layer.pieces;
-  let cx = 0, cy = 0, cz = 0; for (const p of arr) { cx += p.c[0]; cy += p.c[1]; cz += p.c[2]; }
-  cx /= arr.length; cy /= arr.length; cz /= arr.length;
-  let best = arr[0], bd = Infinity; for (const p of arr) { const d = (p.c[0] - cx) ** 2 + (p.c[1] - cy) ** 2 + (p.c[2] - cz) ** 2; if (d < bd) { bd = d; best = p; } }
-  return (st.anchor = best.c);
+  if (st.anchor) return st.anchor;
+  const arr = st.layer.pieces, S = SHOTS && SHOTS.find(x => Math.abs(x.t0 - st.start) < 1e-6);
+  if (!S) { st.anchor = arr[0].c; return st.anchor; }
+  const a = THREE.MathUtils.degToRad(S.az), e = THREE.MathUtils.degToRad(S.el), g = S.target;
+  tagCam.fov = camera.fov; tagCam.aspect = camera.aspect; tagCam.near = 0.5; tagCam.far = 10000; tagCam.up.set(0, 1, 0);
+  tagCam.position.copy(toThree([g.x + S.dist * Math.cos(e) * Math.cos(a), g.y + S.dist * Math.cos(e) * Math.sin(a), g.z + S.dist * Math.sin(e)]));
+  tagCam.lookAt(toThree([g.x, g.y, g.z])); tagCam.updateMatrixWorld(); tagCam.updateProjectionMatrix();
+  const cands = arr.map(p => { const w = toThree(p.c), s = w.clone().project(tagCam); return { p, sx: s.x, sy: s.y, depth: w.distanceTo(tagCam.position) }; });
+  const ds = cands.map(c => c.depth).sort((x, y) => x - y), nearCut = ds[Math.floor((ds.length - 1) * 0.4)];
+  const score = (c) => {
+    if (Math.abs(c.sx) > 0.7 || Math.abs(c.sy) > 0.7) return -1;
+    const r = Math.hypot(c.sx, c.sy);
+    return (c.depth <= nearCut ? 1 : 0.25) * (1 - Math.min(1, Math.abs(r - 0.35) / 0.35) * 0.7);
+  };
+  st.anchor = cands.reduce((m, c) => score(c) > score(m) ? c : m).p.c;
+  return st.anchor;
 }
 function drawTags(ctx, W, H, t, s) {
   // layers go in one at a time, so one callout shows, handing over to the next as it starts

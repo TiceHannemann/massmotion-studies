@@ -1201,6 +1201,13 @@ for (const it of items) {
   if (it.island) { it.shore = true; shoreReqs.push({ it, auto: true }); }
 }
 
+// The buttress-truss stub that juts out past the primary truss ring on its north side (extra_trusses
+// members set with the primary truss) has nothing under it until the shells close round it, so it is
+// shored from below before it goes up.
+const stubShores = byPhase.truss.filter(it => rhinoLayer(it.o) === 'extra_trusses' && it.o.min[1] > -80);
+// The vent truss cantilevers off the core in the same way until the leg and last shell reach it.
+const ventShores = items.filter(it => it.t0 !== undefined && (it.o.groups || []).some(g => g === 'Group152' || g === 'Group153'));
+for (const it of [...stubShores, ...ventShores]) { it.shore = true; shoreReqs.push({ it, stub: true }); }
 // Is a vertical column (half-width w) free of any member present before time t, apart from `except`?
 function columnClear(x, y, z0, z1, w, t, except) {
   const own = except ? dilate(except) : null;
@@ -1221,6 +1228,24 @@ for (const req of shoreReqs) {
     const [x, y, z] = cellAt(k), base0 = podiumTop(x, y);
     if (!Number.isFinite(x + y + z)) continue; // not a real point (an empty request)
     let base = base0, clear = true;
+    if (req.stub) { // the stub's tower only has to stand until the structure round it is built: it is
+      // struck just before the first later member would pass through its column
+      let tc = Infinity;
+      for (let zz = z - CS; zz > base0; zz -= CS) {
+        const ct = occT(cellKey(x, y, zz)); if (ct === undefined) continue;
+        if (ct < it.t0) { base = (Math.floor(zz / CS) + 1) * CS; break; }
+        tc = Math.min(tc, ct);
+      }
+      for (const [dx, dy] of [[3.5, 3.5], [-3.5, 3.5], [3.5, -3.5], [-3.5, -3.5]]) for (let zz = base + 1; zz < z - 3; zz += CS) {
+        const ct = occT(cellKey(x + dx, y + dy, zz)); if (ct !== undefined && ct >= it.t0) tc = Math.min(tc, ct);
+      }
+      if (z - base < 6 || tc - it.t0 < 6) continue;
+      const near = shores.find(s => s.keep && Math.hypot(s.x - x, s.y - y) < 14); // one tower carries the members close by
+      if (near) { near.tUp = Math.min(near.tUp, it.t0 - 2.2); it.towered = true; req.built = true; break; }
+      shores.push({ x, y, base, h: z - base, tUp: it.t0 - 2.2, tDown: Math.min(tc - 1.5, P.landscape.t0), keep: true });
+      it.towered = true; req.built = true;
+      break;
+    }
     for (let zz = z - CS; zz > base0; zz -= CS) {
       const ck = cellKey(x, y, zz), ct = occT(ck); // a tower may stand on a slab already poured
       if (ct === undefined) continue;
@@ -1239,9 +1264,10 @@ for (const req of shoreReqs) for (const it of req.its || [req.it]) if (!it.tower
 // a tower is never half-raised through a pour hold: one that would be is raised before the hold
 for (const s of shores) for (const p of PAUSES) if (p.s && p.tb > s.tUp - 0.01 && p.tb < s.tUp + 1.45) s.tUp = p.tb - 1.5;
 planStats.extraTowers = shoreReqs.filter(r => r.extra && r.built).length + ' of ' + shoreReqs.filter(r => r.extra).length;
+planStats.stubTowers = shoreReqs.filter(r => r.stub && r.built).length + ' of ' + shoreReqs.filter(r => r.stub).length;
 // one tower per spot, struck in order once the outer shell grid is closed
 shores.sort((a, b) => a.x - b.x);
-shores.forEach((s, i) => { s.tDown = P.landscape.t0 + 0.2 + (P.landscape.d * 0.3) * i / Math.max(1, shores.length - 1); });
+shores.forEach((s, i) => { if (!s.keep) s.tDown = P.landscape.t0 + 0.2 + (P.landscape.d * 0.3) * i / Math.max(1, shores.length - 1); });
 planStats.shored = items.filter(i => i.mode === 'drop' && i.shore).length;
 planStats.towers = shores.length;
 planStats.ms = Math.round(performance.now() - plannerStart);
@@ -1917,58 +1943,73 @@ function buildShots() {
       if (Math.hypot(cx - site.x, cy - site.y) > 50) az = prevAz + THREE.MathUtils.clamp(wrapPi(Math.atan2(cy - site.y, cx - site.x) - 0.35 - prevAz), -1.05, 1.05);
       shot = { x: cx, y: cy, z: cz, R: Math.max(30, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2), d: v[3], el: Math.max(v[4], 0.42), az };
     }
+    // the cranes stay as they are; the camera keeps clear of them: turn the shot, by the smallest amount, until
+    // no mast stands between the camera and the work (the jibs are kept out of the way by the height cap below)
+    const base = shot.az, offs = [0]; for (let k = 1; k <= 8; k++) offs.push(k * 0.175, -k * 0.175);
+    let best = null;
+    for (const o of offs) {
+      shot.az = base + o; const n = mastsInWay(shot);
+      if (!best || n < best.n) best = { az: shot.az, n };
+      if (n === 0) break;
+    }
+    shot.az = best.az;
     prevAz = shot.az;
     shot.start = i === 0 ? 0 : PAUSES.find(p => p.cam === i).T1;
     return shot;
   });
 }
+// The camera stays below the cranes' jibs, so a jib can cross the top of the frame but never stand in front
+// of the work; when a shot would put it higher, it looks from a lower angle instead.
+const CAM_TOP = GROUND + Math.min(...cranes.map(c => c.h)) - 45; // the masts stand on the ground, the jibs at their tops
 function shotPose(i, Ts) {
   const s = shots[i], half = THREE.MathUtils.degToRad(camera.fov / 2), hw = Math.atan(Math.tan(half) * camera.aspect);
   const d = s.R ? THREE.MathUtils.clamp(s.R * 1.15 / Math.sin(Math.min(half, hw)), 260, 1700) : s.d * fit();
-  return { x: s.x, y: s.y, z: s.z, d, el: s.el, az: s.az + DRIFT * Math.max(0, Ts - s.start) };
+  const el = Math.max(0.08, Math.min(s.el, Math.asin(THREE.MathUtils.clamp((CAM_TOP - s.z) / d, -1, 1))));
+  return { x: s.x, y: s.y, z: s.z, d, el, az: s.az + DRIFT * Math.max(0, Ts - (s.start ?? Ts)) };
 }
-// A callout's dot sits on the structure itself, where its shot looks: of the group's member surfaces, the
-// point nearest the line from the shot's camera to the shot's centre, on the camera's side. (A member's own
-// mid-point will not do: on a curved shell it floats inside the shell, over the slab.)
+// How many crane masts stand in front of a shot's work: a mast counts when it is nearer the camera than the
+// work and, seen in plan from the camera, falls within the work's width (plus the mast's own).
+function mastsInWay(s) {
+  const tmp = shots; shots = [s]; const P = shotPose(0, s.start ?? 0); shots = tmp;
+  const cx = P.x + P.d * Math.cos(P.el) * Math.cos(P.az), cy = P.y + P.d * Math.cos(P.el) * Math.sin(P.az);
+  const wx = P.x - cx, wy = P.y - cy, wl = Math.hypot(wx, wy), R = s.R || 120;
+  let n = 0;
+  for (const c of cranes) {
+    const vx = c.x - cx, vy = c.y - cy, vl = Math.hypot(vx, vy);
+    if (vl > wl) continue; // behind the work
+    const ang = Math.acos(THREE.MathUtils.clamp((vx * wx + vy * wy) / (vl * wl || 1), -1, 1));
+    if (ang < Math.atan2(R * 0.9, wl) + Math.atan2(12, vl)) n++;
+  }
+  return n;
+}
+// A callout points at one example of what it names: a single member of the group, seen whole in the group's
+// shot. The member chosen lies on the near side of the group (facing the camera, not seen through the rest),
+// shows long on screen (so it reads as the thing named), and sits clear of the middle of the frame; the dot
+// lands on the member itself, at the point of it nearest its own middle.
+const anchorCam = new THREE.PerspectiveCamera();
 function groupAnchor(K) {
   if (!shots) buildShots();
   const i = Math.max(0, PHASES.findLastIndex(p => p.t0 <= K.t0)), P = shotPose(i, shots[i].start);
   const T = new THREE.Vector3(P.x, P.y, P.z), C = new THREE.Vector3(P.x + P.d * Math.cos(P.el) * Math.cos(P.az), P.y + P.d * Math.cos(P.el) * Math.sin(P.az), P.z + P.d * Math.sin(P.el));
-  const dir = T.clone().sub(C).normalize(), v = new THREE.Vector3(), cand = [];
-  const nv = K.items.reduce((a, it) => a + it.mesh.geometry.attributes.position.count, 0), stride = Math.max(1, Math.floor(nv / 30000));
-  for (const it of K.items) { const pa = it.mesh.geometry.attributes.position;
-    for (let k = 0; k < pa.count; k += stride) { v.fromBufferAttribute(pa, k); const along = v.clone().sub(C).dot(dir); cand.push([v.clone().sub(C).addScaledVector(dir, -along).length(), along, v.clone()]); } }
-  if (!cand.length) return K.items[0]?.c || T;
-  const minPerp = Math.min(...cand.map(c => c[0])), near = cand.filter(c => c[0] < minPerp + 6);
-  return near.reduce((a, b) => b[1] < a[1] ? b : a)[2]; // the nearest of those to the camera: the face it sees
-}
-// Cranes stay in the story, but a crane standing between the camera and the work fades back. A few rays
-// from the camera through the middle of the view decide it; each crane has its own materials to fade.
-let craneFade = null, craneTick = 0;
-const craneRay = new THREE.Raycaster(), craneNdc = new THREE.Vector2();
-function updateCraneFade(dt) {
-  if (!craneFade) craneFade = cranes.map(c => {
-    const ms = new Set(); for (const o of Object.values(c)) if (o?.isObject3D) o.traverse(m => { if (m.isMesh || m.isLine) ms.add(m); }); // mast, slewing jib, hook, wire, yard
-    for (const m of ms) { m.material = m.material.clone(); m.material.userData.op = m.material.opacity; }
-    return { ms: [...ms], a: 1, hit: false };
-  });
-  if (++craneTick % 3 === 0) { // the parts are open lattices, so their boxes are tested, not their bars
-    const far = camera.position.distanceTo(controls.target), box = new THREE.Box3(), hitP = new THREE.Vector3();
-    for (const f of craneFade) { f.hit = false; f.boxes = f.ms.filter(m => m.isMesh && m.visible).map(m => box.setFromObject(m).clone().expandByScalar(4)); }
-    for (let nx = -0.55; nx <= 0.551; nx += 0.1) for (const ny of [-0.4, -0.2, 0, 0.2, 0.4]) {
-      craneRay.setFromCamera(craneNdc.set(nx, ny), camera);
-      for (const f of craneFade) if (!f.hit) for (const b of f.boxes) { const h = craneRay.ray.intersectBox(b, hitP); if (h && h.distanceTo(camera.position) < far * 0.9) { f.hit = true; break; } }
-    }
+  anchorCam.fov = camera.fov; anchorCam.aspect = camera.aspect; anchorCam.near = 1; anchorCam.far = 10000; anchorCam.up.set(0, 0, 1);
+  anchorCam.position.copy(C); anchorCam.lookAt(T); anchorCam.updateMatrixWorld(); anchorCam.updateProjectionMatrix();
+  const v = new THREE.Vector3(), cands = [];
+  for (const it of K.items) {
+    const pa = it.mesh.geometry.attributes.position; if (!pa || !pa.count) continue;
+    const m = new THREE.Vector3(); for (let k = 0; k < pa.count; k++) m.add(v.fromBufferAttribute(pa, k)); m.divideScalar(pa.count);
+    let on = null, bd = Infinity; for (let k = 0; k < pa.count; k++) { v.fromBufferAttribute(pa, k); const d = v.distanceToSquared(m); if (d < bd) { bd = d; on = v.clone(); } }
+    const s = on.clone().project(anchorCam);
+    const a = new THREE.Vector3(...it.o.min).project(anchorCam), b = new THREE.Vector3(...it.o.max).project(anchorCam);
+    cands.push({ on, sx: s.x, sy: s.y, depth: on.distanceTo(C), len: Math.hypot(a.x - b.x, a.y - b.y) });
   }
-  for (const f of craneFade) {
-    const goal = f.hit && !userCam ? 0.12 : 1;
-    f.a += (goal - f.a) * (1 - Math.exp(-dt * 4));
-    for (const m of f.ms) {
-      const mt = m.material, tr = f.a < 0.99 || (mt.userData.op ?? 1) < 1;
-      if (mt.transparent !== tr) { mt.transparent = tr; mt.needsUpdate = true; } // the opaque/transparent switch needs a new shader
-      mt.opacity = (mt.userData.op ?? 1) * f.a; mt.depthWrite = f.a > 0.5;
-    }
-  }
+  if (!cands.length) return K.items[0]?.c || T;
+  const depths = cands.map(c => c.depth).sort((x, y) => x - y), nearCut = depths[Math.floor((depths.length - 1) * 0.4)];
+  const score = (c) => {
+    if (Math.abs(c.sx) > 0.7 || Math.abs(c.sy) > 0.7) return -1; // out of the frame
+    const r = Math.hypot(c.sx, c.sy);
+    return Math.min(c.len, 0.6) * (c.depth <= nearCut ? 1 : 0.25) * (1 - Math.min(1, Math.abs(r - 0.35) / 0.35) * 0.7);
+  };
+  return cands.reduce((a, c) => score(c) > score(a) ? c : a).on;
 }
 const camT = new THREE.Vector3(), camP = new THREE.Vector3();
 function guideCamera(ph, dt, tb, Ts) {
@@ -2728,7 +2769,6 @@ function frame() {
   const ph = updateUI();
   guideCamera(ph, dt, tb, T, act);
   controls.update();
-  updateCraneFade(dt);
   updateCallouts(tb, T, dt);
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
