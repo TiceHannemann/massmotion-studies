@@ -207,9 +207,9 @@ const easeOut = (x) => 1 - Math.pow(1 - clamp01(x), 3);
 // place, so the crews have a floor to work from before the steel above it goes in (see the slab
 // scheduling after the erection planner).
 const STEP_NAMES = [, 'Excavation & Site Boundary', 'Foundations', 'Core & Big Columns', 'Columns, Shear Walls & Slabs',
-  'Primary Truss', 'First Shell', 'Second Shell', 'Glulam Dome', 'Third Shell', 'Floor Beams & Secondary Truss',
+  'Primary Truss', 'First Shell', 'Second Shell', 'Third Shell', 'Floor Beams & Secondary Truss',
   'Extra Trusses', 'Last Shell & Leg', 'Extra Sides & Buttresses',
-  'Skylight & ETFE Structure', 'Site Completion'];
+  'Skylight & ETFE Structure', 'Glulam Dome', 'Site Completion'];
 const NSTEPS = STEP_NAMES.length - 2; // the owner's numbered steps; site completion follows them
 const PHASES = [
   { k: 'excav', step: 1, d: 9, view: [300, -180, 60, 760, 0.62],
@@ -232,20 +232,21 @@ const PHASES = [
     desc: 'The primary members under the deck go in first. With the deck truss now carried, the main deck is decked and its slab poured, the first floor the crews can work from, then the first shell goes up from its centre outward: its primary group, then its secondary group.' },
   { k: 'shell2', step: 7, d: 8, view: [270, -165, 250, 1200, 0.38],
     desc: 'The second shell wraps the first: primary group, then secondary group.' },
-  { k: 'pavilion', step: 8, d: 5, view: [300, -170, 220, 900, 0.46],
-    desc: 'The glulam dome goes up inside the shells: the main-beam group first, then the hoops. As soon as it stands, the timber floor on its crown and the deck over it are laid.' },
-  { k: 'shell3', step: 9, d: 9, view: [270, -165, 260, 1200, 0.38],
+  { k: 'shell3', step: 8, d: 9, view: [270, -165, 260, 1200, 0.38],
     desc: 'The third shell goes on outside the second: primary group, then secondary group.' },
-  { k: 'floors', step: 10, d: 8, view: [290, -165, 240, 1050, 0.5],
+  { k: 'floors', step: 9, d: 8, view: [290, -165, 240, 1050, 0.5],
     desc: 'The secondary truss members complete the deck truss, then the floor beam groups go in at 205, 235 and 277 ft. Each floor is decked and its slab poured immediately after its beams are in, so the crews have a floor to work from before the next steel goes up.' },
-  { k: 'extras', step: 11, d: 8, view: [250, -170, 220, 1250, 0.42],
+  { k: 'extras', step: 10, d: 8, view: [250, -170, 220, 1250, 0.42],
     desc: 'The extra trusses go in on shoring towers, with their sub-framing, then the vent trusses. The slabs on the extra trusses are decked and poured as soon as they are framed.' },
-  { k: 'shell4', step: 12, d: 10, view: [260, -165, 260, 1300, 0.36],
+  { k: 'shell4', step: 11, d: 10, view: [260, -165, 260, 1300, 0.36],
     desc: 'The leg goes in, standing on the podium and tied into the extra trusses, then the last shell: its west lobe and the main outer grid.' },
-  { k: 'sides', step: 13, d: 4, view: [250, -170, 240, 1250, 0.42],
+  { k: 'sides', step: 12, d: 4, view: [250, -170, 240, 1250, 0.42],
     desc: 'The extra sides and their buttresses go on against the finished last shell.' },
-  { k: 'skylight', step: 14, d: 6, view: [270, -165, 290, 1150, 0.6],
+  { k: 'skylight', step: 13, d: 6, view: [270, -165, 290, 1150, 0.6],
     desc: 'The skylight framing and the ETFE frame go in.' },
+  // the timber goes in last, once all the steel around it is up
+  { k: 'pavilion', step: 14, d: 5, view: [300, -170, 220, 900, 0.46],
+    desc: 'The glulam dome goes up inside the finished steel: the main-beam group first, then the hoops, then the timber floor on its crown.' },
   { k: 'landscape', step: 15, d: 7, view: [260, -165, 220, 1300, 0.38],
     desc: 'Shoring is struck, the cranes are dismantled, and the basement is backfilled under a landscaped plaza.' },
   { k: 'done', step: 15, d: 5, view: [260, -165, 220, 1300, 0.38],
@@ -354,7 +355,7 @@ function mat(kind) {
 //   zinc       0.3 m square (1 ft): spangles one to two inches across
 // Metalness is constant per material: zinc 1, the others 0.
 const TEX = window.MODEL.tex || {};
-const TILE_FT = { concrete: 4, wood: 1, zinc: 1.0 };
+const TILE_FT = { concrete: 6, wood: 1.5, zinc: 1.5 }; // a tile covers this many feet: large enough that the repeat hardly shows
 const texLoader = new THREE.TextureLoader();
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
 const texCache = {};
