@@ -122,7 +122,7 @@
 <canvas id="gl"></canvas><canvas id="hud"></canvas>
 <div id="cap"><div id="num"></div><div id="title"></div><div id="layer"></div></div>
 <div id="tools">
-  <button id="orbit" aria-pressed="true" title="Slowly orbit the camera along the timeline">Orbit</button>
+  <button id="orbit" aria-pressed="true" title="Follow each layer as it goes on; off shows each stage's overview">Follow</button>
   <button id="cut" aria-pressed="false" title="Ghost the outer layers">Cutaway</button>
   <button id="tags" aria-pressed="true" title="Callouts naming each layer as it arrives">Callouts</button>
   <button id="reset" title="Return to the guided camera">Reset view</button>
@@ -546,6 +546,7 @@ function buildTimeline() {
     ph.cam = { t: ph.t[0], target: c, dist: THREE.MathUtils.clamp(fit(box), modelFit * 0.65, modelFit), el: ph.el ?? ORBIT.el };
   });
   CAM_END = { t: END_T - 2.4, target: MODEL_C.clone(), dist: modelFit, el: ORBIT.el };
+  buildCamTrack(modelFit);
 
   // push-ins
   for (const p of PUSH) {
@@ -659,6 +660,67 @@ function layerGhost(name, t) {
 }
 
 // ---------- camera from timeline ----------
+// The planned camera, made for the film: worked out once from the layer schedule, so a moment always gets
+// the same shot. Each stage opens and closes on its overview, turned to face the side of the chunk where the
+// stage's layers sit; in between, the camera pushes in on the band of pieces landing now (their robust middle
+// and spread, so a stray piece does not zoom the shot out) and turns to that layer's side of the chunk, so
+// interior layers are seen from inside and the envelope from outside. Every part is smoothed over a second
+// or more, so moves start just before the pieces arrive.
+const CDT = 0.1;
+let CAMTRACK = null;
+function gaussArr(a, sigma) {
+  const r = Math.ceil(sigma * 3), w = []; for (let k = -r; k <= r; k++) w.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
+  const out = new Float64Array(a.length);
+  for (let i = 0; i < a.length; i++) { let s = 0, ws = 0; for (let k = -r; k <= r; k++) { const j = Math.min(a.length - 1, Math.max(0, i + k)); s += a[j] * w[k + r]; ws += w[k + r]; } out[i] = s / ws; }
+  return out;
+}
+function buildCamTrack(modelFit) {
+  const N = Math.ceil(END_T / CDT) + 1, fx = new Float64Array(N), fy = new Float64Array(N), fz = new Float64Array(N), fR = new Float64Array(N);
+  const has = new Uint8Array(N), faz = new Float64Array(N).fill(NaN), live = STEPS.filter(st => !st.static);
+  const med = (v) => { v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
+  // Which side to look from, decided locally on the curved slice: the exterior skin (the aluminum panels)
+  // and the interior lining (the interior batts) mark the two faces. Work nearer the skin is seen from
+  // outside, looking in from beyond the lining's far side; work nearer the lining is seen from inside.
+  const ptsOf = (n) => (LAYERS.get(n)?.pieces || []).map(p => p.c);
+  const EXT = ptsOf('30 Exterior Envelope::Aluminum panels, 20 × 40 in'), INT = ptsOf('40 Interior Walls::Batt insulation, 6 in mineral wool');
+  const nearest = (set, x, y, z) => { let b = null, bd = Infinity; for (const q of set) { const d = (q[0] - x) ** 2 + (q[1] - y) ** 2 + (q[2] - z) ** 2; if (d < bd) { bd = d; b = q; } } return [b, Math.sqrt(bd)]; };
+  const sideAz = (cx, cy, cz) => {
+    if (!EXT.length || !INT.length) return Math.hypot(cx - MODEL_C.x, cy - MODEL_C.y) > 4 ? Math.atan2(cy - MODEL_C.y, cx - MODEL_C.x) : NaN;
+    const [e, de] = nearest(EXT, cx, cy, cz), [n, dn] = nearest(INT, cx, cy, cz);
+    const dx = de <= dn ? e[0] - n[0] : n[0] - e[0], dy = de <= dn ? e[1] - n[1] : n[1] - e[1]; // outward for the skin, inward for the lining
+    return Math.hypot(dx, dy) > 0.5 ? Math.atan2(dy, dx) : NaN;
+  };
+  for (let i = 0; i < N; i++) {
+    const t = i * CDT; let st = null;
+    for (const s of live) if (t >= s.start - 0.8 && t <= s.end + 0.3 && (!st || s.start > st.start)) st = s;
+    if (!st) continue;
+    let ps = st.layer.pieces.filter(p => p.t0 <= t + 1.2 && p.t0 >= t - 1.5); // the band landing now
+    if (ps.length < 3) ps = st.layer.pieces;
+    const cx = med(ps.map(p => p.c[0])), cy = med(ps.map(p => p.c[1])), cz = med(ps.map(p => p.c[2]));
+    const ds = ps.map(p => Math.hypot(p.c[0] - cx, p.c[1] - cy, p.c[2] - cz)).sort((a, b) => a - b);
+    fx[i] = cx; fy[i] = cy; fz[i] = cz; fR[i] = Math.max(5, ds[Math.floor((ds.length - 1) * 0.85)]); has[i] = 1;
+    const sa = sideAz(cx, cy, cz);
+    if (!Number.isNaN(sa)) faz[i] = THREE.MathUtils.radToDeg(sa) - 25; // its own side, a little to one side
+  }
+  const first = has.indexOf(1);
+  for (const a of [fx, fy, fz, fR]) { let last = first; for (let i = 0; i < N; i++) { if (has[i]) last = i; else if (last >= 0) a[i] = a[last]; } }
+  { let a0 = ORBIT.az0; for (let i = 0; i < N; i++) { if (Number.isNaN(faz[i])) faz[i] = a0; else { faz[i] = a0 + ((faz[i] - a0 + 540) % 360 - 180); a0 = faz[i]; } } }
+  const wAz = Float64Array.from(faz), wGt = new Float64Array(N);
+  for (const ph of PHASES) {
+    const i0 = Math.max(0, Math.floor(ph.t[0] / CDT)), i1 = Math.min(N - 1, Math.ceil(ph.t[1] / CDT));
+    let sx = 0, sy = 0; for (let i = i0; i <= i1; i++) if (has[i]) { const r = THREE.MathUtils.degToRad(faz[i]); sx += Math.cos(r); sy += Math.sin(r); }
+    const stageAz = sx || sy ? THREE.MathUtils.radToDeg(Math.atan2(sy, sx)) : faz[i0], L = ph.t[1] - ph.t[0], inT = Math.min(2.4, L * 0.25), outT = Math.min(1.8, L * 0.18);
+    for (let i = i0; i <= i1; i++) {
+      const t = i * CDT;
+      wAz[i] = faz[i] + ((stageAz - faz[i] + 540) % 360 - 180);
+      wGt[i] = has[i] ? smooth((t - ph.t[0]) / inT) * (1 - smooth((t - (ph.t[1] - outT)) / outT)) : 0;
+    }
+  }
+  const az = new Float64Array(N); for (let i = 0; i < N; i++) az[i] = wAz[i] + (faz[i] - wAz[i]) * wGt[i];
+  const sm = (a, s) => gaussArr(a, s / CDT);
+  CAMTRACK = { N, x: sm(fx, 0.9), y: sm(fy, 0.9), z: sm(fz, 0.9), R: sm(fR, 1.1), az: sm(az, 1.8), w: sm(wGt, 0.5), modelFit };
+}
+const trk = (a, t) => { const f = Math.min(CAMTRACK.N - 1.001, Math.max(0, t / CDT)), i = Math.floor(f); return a[i] + (a[i + 1] - a[i]) * (f - i); };
 function camState(t) {
   const keys = [...PHASES.map(p => p.cam), CAM_END];
   let s = { target: keys[0].target.clone(), dist: keys[0].dist, el: keys[0].el };
@@ -667,7 +729,15 @@ function camState(t) {
     if (w <= 0) break;
     s.target.lerp(k.target, w); s.dist = lerp(s.dist, k.dist, w); s.el = lerp(s.el, k.el, w);
   }
-  let az = ORBIT.az0 + (orbitOn ? ORBIT.degPerSec * t : 0);
+  let az = ORBIT.az0;
+  if (orbitOn && CAMTRACK) { // Follow: push in on the layer going on, from its side
+    const w = trk(CAMTRACK.w, t), R = trk(CAMTRACK.R, t);
+    const dd = THREE.MathUtils.clamp(R * 1.6 / Math.sin(THREE.MathUtils.degToRad(FOV / 2)), CAMTRACK.modelFit * 0.24, CAMTRACK.modelFit);
+    s.target.lerp(new THREE.Vector3(trk(CAMTRACK.x, t), trk(CAMTRACK.y, t), trk(CAMTRACK.z, t)), w);
+    s.dist = Math.exp(Math.log(s.dist) + (Math.log(dd) - Math.log(s.dist)) * w); // zoom at an even pace
+    s.el = lerp(s.el, s.el + 6, w);
+    az = trk(CAMTRACK.az, t);
+  }
   for (const p of PUSH) {
     if (p.off) continue;
     const w = Math.min(smooth((t - (p.t0 - 0.2)) / 1.1), 1 - smooth((t - p.t1) / 1.1));
