@@ -692,7 +692,7 @@ function buildCamTrack(modelFit) {
     const ds = ps.map(p => Math.hypot(p.c[0] - cx, p.c[1] - cy, p.c[2] - cz)).sort((a, b) => a - b), R = Math.max(5, ds[Math.floor((ds.length - 1) * 0.9)]);
     const sa = sideAz(cx, cy, cz), az = Number.isNaN(sa) ? prevAz : prevAz + THREE.MathUtils.clamp(((sa - prevAz + 540) % 360) - 180, -60, 60);
     prevAz = az;
-    return { t0: st.start, end: st.end, target: new THREE.Vector3(cx, cy, cz), dist: THREE.MathUtils.clamp(R * 1.7 / Math.sin(half), modelFit * 0.26, modelFit), el: ORBIT.el + 6, az };
+    return { t0: st.start, end: st.end, target: new THREE.Vector3(cx, cy, cz), dist: THREE.MathUtils.clamp(R * 1.7 / Math.sin(half), modelFit * 0.36, modelFit), el: ORBIT.el + 6, az };
   });
   // the opening and closing overviews
   const ov = (t0, az) => ({ t0, end: t0, target: MODEL_C.clone(), dist: modelFit, el: ORBIT.el, az });
