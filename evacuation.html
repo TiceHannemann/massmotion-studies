@@ -144,7 +144,7 @@
     <option value="200">200 people</option><option value="400" selected>400 people</option><option value="600">600 people</option><option value="1000">1,000 people</option>
   </select>
   <select id="mode" title="How people are sent to the stairs">
-    <option value="free" selected>Own choice</option><option value="managed">Managed</option>
+    <option value="current" selected>Current layout</option><option value="improved">Second main-core stair</option>
   </select>
   <select id="colour" title="How people are coloured">
     <option value="plain" selected>One colour</option><option value="density">Colour by density</option>
@@ -219,6 +219,9 @@ const DOOR_W = 5;            // clear width of a doorway, ft (1.5 m)
 const WALL_H = 8;            // partition height, ft
 const AREA_PP = 8;           // ft² per person at the assembly area (0.75 m²)
 const areaR = (n) => Math.sqrt(n * AREA_PP / Math.PI);
+// ?layout=improved: the main core gets a second stair, a switchback in its empty south half with its own
+// door on the south-west, facing the west and south floors that otherwise queue round the drum
+const LAYOUT2 = /[?&]layout=improved/.test(location.search);
 const N_FLIGHTS = 10, H_FLIGHT = (Z_TOP - Z_GROUND) / N_FLIGHTS;
 const RISER = H_FLIGHT / Math.round(H_FLIGHT / (7 / 12)), G_STAIR = 7 / 11; // riser, and rise over run of a flight
 const LANDING = 4.5, STAIR_W = 4.5;  // landing depth and stair width, ft
@@ -270,7 +273,7 @@ const CORES = [];
   const exitDoor = [C[0] + Math.sqrt(R * R - (yLN - C[1]) ** 2), yLN], exitN = norm2(exitDoor[0] - C[0], exitDoor[1] - C[1]);
   pts.push([exitDoor[0], exitDoor[1], Z_GROUND]);
   CORES.push({
-    name: 'Main core', kind: 'switchback', ring: { C, R, arc }, pts,
+    name: LAYOUT2 ? 'Main core, east stair' : 'Main core', kind: 'switchback', ring: { C, R, arc }, pts,
     flights: { xa, xb, yN, yS, yLN, yLS },
     lifts: [[-17, 6.5], [-17, -6.5], [3.5, 6.5], [3.5, -6.5]].map(([x, y]) => [C[0] + x, C[1] + y]),
     doorsTop: [door],
@@ -313,6 +316,27 @@ const CORES = [];
       name: north ? 'North leg' : 'South leg', kind: 'helix', leg: { ...leg, a, b, cx },
       pts, doorsTop: [dTop],
       exitDoor, exitOut: [exitDoor[0] + n[0] * 4, exitDoor[1] + n[1] * 4], exitN: n,
+    });
+  }
+  if (LAYOUT2) {
+    // The second main-core stair: flights east and west across the south half of the drum, clear of
+    // the lifts (to 11 ft south of the centre) and of the first stair's south landing (to 13.6 ft).
+    const yA = C[1] - 17.5, yB = C[1] - 22.5, xW = C[0] - run / 2, xE = C[0] + run / 2;
+    const xLW = xW - LANDING / 2, xLE = xE + LANDING / 2;
+    const head = [xLW, yA], [hx, hy] = norm2(head[0] - C[0], head[1] - C[1]);
+    const door = [C[0] + hx * (R + 1), C[1] + hy * (R + 1)];
+    const pts = [[door[0], door[1], Z_TOP], [xLW, yA, Z_TOP]];
+    for (let f = 0, z = Z_TOP; f < N_FLIGHTS; f++, z -= H_FLIGHT) {
+      const zb = z - H_FLIGHT;
+      if (f % 2 === 0) pts.push([xW, yA, z], [xE, yA, zb], [xLE, yA, zb], [xLE, yB, zb]); // east on the north flight
+      else pts.push([xE, yB, z], [xW, yB, zb], [xLW, yB, zb]); // west on the south flight
+      if (f % 2 === 1 && f < N_FLIGHTS - 1) pts.push([xLW, yA, zb]);
+    }
+    const exitDoor = [C[0] - Math.sqrt(R * R - (yB - C[1]) ** 2), yB], exitN = norm2(exitDoor[0] - C[0], exitDoor[1] - C[1]);
+    pts.push([exitDoor[0], exitDoor[1], Z_GROUND]);
+    CORES.push({
+      name: 'Main core, south stair', kind: 'switchback', pts, doorsTop: [door],
+      exitDoor, exitOut: [exitDoor[0] + exitN[0] * 4, exitDoor[1] + exitN[1] * 4], exitN,
     });
   }
 }
@@ -864,30 +888,9 @@ function* simulate(P) {
   // ---- cores
   // two lanes, each taking a person every (gap + spacing) feet at a typical walking speed
   const S = CORES.map((c, ci) => ({ c, ci, thr: 2 * ((V_MIN + V_MAX) / 2) / (STAIR_GAP + 0.6),
-    lanes: [{ list: [], pend: null, next: null }, { list: [], pend: null, next: null }], queueF: [], on: 0 }));
-  // Managed evacuation. Wardens give everyone a stair before they move, so the three stairs finish
-  // together: each person, in the order they could reach a door, is given the stair at which, after
-  // waiting their turn, they would reach the assembly area soonest. Then each is called forward from
-  // where they stand when the walk to the door takes about as long as the people ahead of them take to
-  // step on, so the lobbies never crowd. At the door two files form, the next person a pace behind
-  // whoever is stepping on.
-  const LEAD = 15, DOOR_HS = CORES.map(() => 1.15); // s per person at a stair door with two files, as measured
-  if (P.managed) {
-    const est = A.map((a) => S.map((s) => {
-      const f = fieldAt(GU, s.c.FU, a.x, a.y);
-      return f < 1e8 ? { at: a.tStart + f / a.v0, rest: s.c.lanes[0].L / a.v0 + fieldAt(GG, FG, s.c.exitOut[0], s.c.exitOut[1]) / a.v0 } : null;
-    }));
-    const free = S.map(() => 0), order = A.map((a, i) => i).sort((i, j) => Math.min(...est[i].filter(Boolean).map((e) => e.at)) - Math.min(...est[j].filter(Boolean).map((e) => e.at)));
-    for (const i of order) {
-      let bk = -1, bt = Infinity, bs = 0;
-      est[i].forEach((e, k) => { if (!e) return; const st = Math.max(e.at, free[k]); if (st + e.rest < bt) { bt = st + e.rest; bk = k; bs = st; } });
-      A[i].k = bk; A[i].start = bs; free[bk] = bs + DOOR_HS[bk];
-    }
-    for (const s of S) A.filter((a) => a.k === s.ci).sort((p, q) => p.start - q.start).forEach((a, r) => a.order = r);
-  }
+    lanes: [{ list: [], pend: null }, { list: [], pend: null }], queueF: [] }));
   // choose the core with the least walking plus queuing time
   const choose = (a) => {
-    if (P.managed) return; // given their stair by the wardens
     let best = a.k, bc = Infinity, cur = Infinity;
     for (const s of S) {
       const f = fieldAt(GU, s.c.FU, a.x, a.y); if (!(f < 1e8)) continue;
@@ -908,7 +911,7 @@ function* simulate(P) {
   const tmp = [0, 0, 0];
   const record = () => {
     const p = new Int16Array(n * 3), st = new Uint8Array(n);
-    for (let i = 0; i < n; i++) { const a = A[i]; p[i * 3] = Math.round((a.x + 100) / 0.03); p[i * 3 + 1] = Math.round(a.y / 0.03); p[i * 3 + 2] = Math.round((a.z - 285) / 0.01); st[i] = (a.k < 0 ? 3 : a.k) | ((a.hold ? 7 : a.ph) << 2); } // 7: held until called
+    for (let i = 0; i < n; i++) { const a = A[i]; p[i * 3] = Math.round((a.x + 100) / 0.03); p[i * 3 + 1] = Math.round(a.y / 0.03); p[i * 3 + 2] = Math.round((a.z - 285) / 0.01); st[i] = (a.k < 0 ? 7 : a.k) | (a.ph << 3); }
     rec.pos.push(p); rec.st.push(st);
   };
   // ---- neighbours
@@ -955,10 +958,6 @@ function* simulate(P) {
         if (!ln.pend && waiting.length && (!last || last.s > STAIR_GAP + 0.6)) {
           let best = null; for (const a of waiting) if (a.ph === 2 && (!best || a.f < best.f)) best = a;
           if (best) { best.ph = 3; best.tb = t; best.lane = li; ln.pend = best; }
-        } else if (P.managed && ln.pend && ln.pend.stepIn && !ln.next && waiting.length) {
-          // managed doors: the next person is called up behind whoever is stepping on, two files at the door
-          let best = null; for (const a of waiting) if (a.ph === 2 && (!best || a.f < best.f)) best = a;
-          if (best) { best.ph = 3; best.tb = t; best.lane = li; ln.next = best; }
         }
         let ahead = null;
         for (const a of ln.list) {
@@ -990,28 +989,17 @@ function* simulate(P) {
         const dd = Math.hypot(tg[0] - a.x, tg[1] - a.y);
         if (a.ph === 3 && (dd < 3.5 || a.stepIn)) { ex = (tg[0] - a.x) / (dd || 1); ey = (tg[1] - a.y) / (dd || 1); }
         else { sampleDir(GU, F, a.x, a.y); ex = SX; ey = SY; }
-        // managed: wait where they are until called forward
-        // (called when the walk to the door takes about as long as the people ahead of them take to
-        // step on, with LEAD seconds to spare, so they arrive as the door is ready for them)
-        if (P.managed && a.ph === 1 && a.hold !== false) a.hold = (a.order - S[a.k].on) * DOOR_HS[a.k] > a.f / a.v0 + LEAD;
-        else a.hold = false;
-        if (a.hold) vd = 0;
-        else if (a.ph === 1) vd = a.v0;
+        if (a.ph === 1) vd = a.v0;
         else if (a.ph === 3) vd = a.v0 * (a.stepIn ? clamp(dd / 1.5, 0.5, 1) : 1);
         else vd = a.v0 * 0.5 * clamp((a.f - 1.5) / 3, 0, 1);
-        const myLane = a.ph === 3 ? S[a.k].lanes[a.lane] : null, lastOn = myLane && myLane.list[myLane.list.length - 1];
-        const laneClear = !P.managed || !lastOn || lastOn.s > STAIR_GAP;
-        if (a.ph === 3 && myLane.pend !== a) { if (dd < 2.2) vd = 0; } // second in the file: waits a pace back
-        else if (a.ph === 3 && !a.stepIn && (dd < 0.9 || t - a.tb > 9)) { const p = [0, 0, 0]; c.lanes[a.lane].at(0, p); a.stepIn = p; }
-        else if (a.ph === 3 && a.stepIn && laneClear && (dd < a.v0 * DT || t - a.tb > 16)) {
+        if (a.ph === 3 && !a.stepIn && (dd < 0.9 || t - a.tb > 9)) { const p = [0, 0, 0]; c.lanes[a.lane].at(0, p); a.stepIn = p; }
+        else if (a.ph === 3 && a.stepIn && (dd < a.v0 * DT || t - a.tb > 16)) {
           // this step's move takes them onto the lane start, so the stair walk carries on at their speed
-          const ln = S[a.k].lanes[a.lane]; ln.pend = ln.next || null; ln.next = null; if (ln.pend) ln.pend.tb = t;
-          a.ph = 4; a.s = 0; S[a.k].on++;
+          const ln = S[a.k].lanes[a.lane]; ln.pend = null; a.ph = 4; a.s = 0;
           a.x = a.stepIn[0]; a.y = a.stepIn[1]; a.z = a.stepIn[2]; a.stepIn = null; ln.list.push(a);
           continue;
         }
-        if (a.hold) a.slow = 0;
-        else if (a.ph === 1 && (a.f < LOBBY || (a.slow > 2.5 && a.f < 90))) { a.ph = 2; a.tq = t; }
+        if (a.ph === 1 && (a.f < LOBBY || (a.slow > 2.5 && a.f < 90))) { a.ph = 2; a.tq = t; }
       } else if (a.ph === 6) {
         // standing in their place, stepping aside for anyone passing and back again after
         const gd = Math.hypot(a.goal[0] - a.x, a.goal[1] - a.y);
@@ -1048,7 +1036,7 @@ function* simulate(P) {
         const d = Math.sqrt(dd2), nx = rx / d, ny = ry / d;
         // someone in the way ahead, walking the same way or standing in a queue: keep a following
         // distance. People crossing or coming the other way are steered around instead.
-        if (a.ph !== 6 && rx * ex + ry * ey > 0 && Math.abs(rx * ey - ry * ex) < (a.ph === 2 ? R2 + 0.9 : R2 + 0.15) && o.ph !== 3 && o.ph !== 6 && !o.hold) {
+        if (a.ph !== 6 && rx * ex + ry * ey > 0 && Math.abs(rx * ey - ry * ex) < (a.ph === 2 ? R2 + 0.9 : R2 + 0.15) && o.ph !== 3 && o.ph !== 6) {
           const os = Math.hypot(o.vx, o.vy);
           if (os < 0.6 || o.vx * ex + o.vy * ey > 0.6 * os) dAhead = Math.min(dAhead, d);
         }
@@ -1405,10 +1393,10 @@ function drawPlan(X, Y, st, dens, cols) {
   if (!X) return;
   const r = Math.max(1.5, R_AGENT * PL.s);
   for (let i = 0; i < X.length; i++) {
-    const ph = st[i] >> 2, x = sx(X[i]), y = sy(Y[i]);
+    const ph = st[i] >> 3, x = sx(X[i]), y = sy(Y[i]);
     pc.beginPath(); pc.arc(x, y, ph === 4 ? r * 0.85 : r, 0, Math.PI * 2);
     if (ph === 5 || ph === 6) { pc.strokeStyle = dens ? cols[i] : ph === 6 ? '#55555a' : '#1c1c1d'; pc.lineWidth = Math.max(1, r * 0.45); pc.stroke(); }
-    else { pc.fillStyle = dens ? cols[i] : ph === 4 ? '#8b8a87' : ph === 0 || ph === 7 ? '#5c5b5e' : '#1c1c1d'; pc.fill(); }
+    else { pc.fillStyle = dens ? cols[i] : ph === 4 ? '#8b8a87' : ph === 0 ? '#5c5b5e' : '#1c1c1d'; pc.fill(); }
   }
 }
 {
@@ -1429,8 +1417,8 @@ function drawPlan(X, Y, st, dens, cols) {
 // Running scenarios and playback
 // ---------------------------------------------------------------------------------------------
 let REC = null, T = 0, playing = false, speed = 10, job = 0;
-if (/[?&]mode=managed/.test(location.search)) $('#mode').value = 'managed';
-const params = () => ({ n: +$('#people').value, seed: 7, managed: $('#mode').value === 'managed' });
+$('#mode').value = LAYOUT2 ? 'improved' : 'current';
+const params = () => ({ n: +$('#people').value, seed: 7 });
 let P = params();
 function run() {
   const my = ++job; P = params();
@@ -1459,7 +1447,7 @@ function done(rec) {
   rec.coreTotals = rec.cum.map((c) => c[bins - 1]);
   // when each person reaches their place at the assembly area
   rec.settle = new Float32Array(rec.n).fill(-1);
-  rec.st.forEach((s, f) => { for (let i = 0; i < rec.n; i++) if (rec.settle[i] < 0 && (s[i] >> 2) === 6) rec.settle[i] = f * rec.dt; });
+  rec.st.forEach((s, f) => { for (let i = 0; i < rec.n; i++) if (rec.settle[i] < 0 && (s[i] >> 3) === 6) rec.settle[i] = f * rec.dt; });
   if (people) { scene.remove(people); people.dispose(); }
   people = new THREE.InstancedMesh(PERSON, new THREE.MeshStandardMaterial({ roughness: 0.6 }), rec.n);
   people.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1467,23 +1455,24 @@ function done(rec) {
   people.frustumCulled = false;
   scene.add(people);
   $('#busy').hidden = true;
-  $('#num').textContent = `${P.managed ? 'Managed' : 'Own choice'} · ${rec.n} people · 1.5–2.0 m/s`;
+  $('#num').textContent = `${LAYOUT2 ? 'Second main-core stair' : 'Current layout'} · ${rec.n} people · 1.5–2.0 m/s`;
   const share = rec.coreTotals.map((v, i) => `${CORES[i].name.toLowerCase()} ${v}`).join(', ');
   const last = Math.max(...rec.settle);
   $('#desc').textContent = `Partitions with doorways divide the floor plates where they were cut; the raised crescent is reached by the curved ramp. Everyone walks at their own 1.5 to 2.0 m/s, keeping personal space, `
-    + (P.managed ? 'down the stair the wardens give them, chosen so the three stairs finish together, waiting where they stand until called forward so no stair lobby crowds, to one assembly area. ' : 'down whichever stair is quickest to one assembly area. ')
+    + 'down whichever stair is quickest to one assembly area. '
+    + (LAYOUT2 ? 'The main core holds a second switchback in its south half, with its own door facing the west and south floors. ' : '')
     + (rec.complete ? `The last person is down at ${fmt(rec.end)}${last > 0 ? ` and everyone is assembled at ${fmt(last)}` : ''}; the stairs take ${share}.` : `Not everyone is down when the run stops at ${fmt(rec.T)}.`);
   buildRows();
   planFit();
   setT(0); setPlaying(true);
 }
 $('#people').onchange = run;
-$('#mode').onchange = run;
+$('#mode').onchange = (e) => { location.search = e.target.value === 'improved' ? '?layout=improved' : ''; };
 
 function buildRows() {
   $('#srows').innerHTML = CORES.map((c, i) => `<div class="srow"><span>${c.name}</span><em id="sw${i}"></em><b id="sd${i}">0</b></div>`).join('');
 }
-const GREYS = ['#2b2b2d', '#6e6d6b', '#a8a6a2'];
+const GREYS = ['#2b2b2d', '#6e6d6b', '#a8a6a2', '#4d4c4b'];
 const chart = $('#chart'), cx = chart.getContext('2d');
 function drawChart() {
   const w = chart.clientWidth, h = chart.clientHeight, dpr = Math.min(devicePixelRatio, 2);
@@ -1536,35 +1525,35 @@ function frame() {
   for (let i = 0; i < n; i++) {
     const j = i * 3;
     X[i] = (A[j] + (B[j] - A[j]) * u) * 0.03 - 100; Y[i] = (A[j + 1] + (B[j + 1] - A[j + 1]) * u) * 0.03; Z[i] = (A[j + 2] + (B[j + 2] - A[j + 2]) * u) * 0.01 + 285;
-    const s = st[i], k = s & 3, ph = s >> 2;
-    counts.ph[ph]++; if (k < 3) counts.core[k][ph]++;
+    const s = st[i], k = s & 7, ph = s >> 3;
+    counts.ph[ph]++; if (k < CORES.length) counts.core[k][ph]++;
   }
   if (dens) {
     hash.clear();
     for (let i = 0; i < n; i++) { const kk = (Math.floor(X[i] / 5) + 999) * 2000 + Math.floor(Y[i] / 5) + 999 + (Z[i] > 300 ? 1e7 : 0); let c = hash.get(kk); if (!c) hash.set(kk, c = []); c.push(i); }
   }
   for (let i = 0; i < n; i++) {
-    const ph = st[i] >> 2;
+    const ph = st[i] >> 3;
     dummy.position.set(X[i], Y[i], Z[i]); dummy.updateMatrix(); people.setMatrixAt(i, dummy.matrix);
     if (dens) {
       let cnt = 0; const ci = Math.floor(X[i] / 5), cj = Math.floor(Y[i] / 5), up = Z[i] > 300 ? 1e7 : 0;
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const o of hash.get((ci + a + 999) * 2000 + cj + b + 999 + up) || []) if (Math.hypot(X[o] - X[i], Y[o] - Y[i]) < 4.92 && Math.abs(Z[o] - Z[i]) < 4) cnt++;
       const d = cnt / 7.07; let L = LOS[0]; for (const q of LOS) { L = q; if (d < q.v) break; }
       col.copy(L.c); FC[i] = L.hex;
-    } else col.copy(ph === 0 || ph === 7 ? WAIT : ph === 4 ? STAIR : ph === 6 ? DONE : INK);
+    } else col.copy(ph === 0 ? WAIT : ph === 4 ? STAIR : ph === 6 ? DONE : INK);
     people.setColorAt(i, col);
   }
   people.instanceMatrix.needsUpdate = true; people.instanceColor.needsUpdate = true;
   drawPlan(X, Y, st, dens, FC);
   // counts
-  const atArea = counts.ph[6], onGround = counts.ph[5] + counts.ph[6], upper = counts.ph[0] + counts.ph[1] + counts.ph[2] + counts.ph[3] + counts.ph[7];
+  const atArea = counts.ph[6], onGround = counts.ph[5] + counts.ph[6], upper = counts.ph[0] + counts.ph[1] + counts.ph[2] + counts.ph[3];
   $('#sgnd').textContent = `${atArea} / ${n}`;
   CORES.forEach((c, i) => {
     const q = counts.core[i];
     $('#sw' + i).textContent = `${q[2] + q[3]} waiting · ${q[4]} on stairs`;
     $('#sd' + i).textContent = q[5] + q[6];
   });
-  $('#sfoot').textContent = `${upper} on the upper floors${P.managed ? ` (${counts.ph[7]} held until called)` : ''} · ${counts.ph[4]} going down · ${counts.ph[5]} walking to the assembly area · ${counts.ph[0]} yet to move`;
+  $('#sfoot').textContent = `${upper} on the upper floors ·${counts.ph[4]} going down · ${counts.ph[5]} walking to the assembly area · ${counts.ph[0]} yet to move`;
   // caption
   let title;
   if (T < 2) title = 'Alarm raised';
