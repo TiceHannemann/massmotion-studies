@@ -201,6 +201,9 @@ const LAYER_NAMES = {
   'new_layers floorplates Raised_floor_panels': ['10 Floors', 'Raised access floor panels'],
   'new_layers floorplates finished_floor': ['10 Floors', 'Linoleum finish floor'],
   'new_layers floorplates Floor_Edge_Trim__Alum_L_': ['10 Floors', 'Floor edge trim, aluminum angle'],
+  'new_layers Exterior_Wall Exterior_Plates': ['20 Exterior Framing', 'Steel track, top and bottom'],
+  'new_layers Exterior_Wall Exterior_Studs_2x6__Vertical_16in_': ['20 Exterior Framing', 'Steel C-studs, 6 in at 16 in'],
+  'new_layers Exterior_Wall Exterior_Blocking__48in_': ['20 Exterior Framing', 'Steel blocking at 48 in'],
   'new_layers Exterior_Wall Exterior_Stud_to_Structure_Brackets': ['20 Exterior Framing', 'Stud-to-structure brackets'],
   'new_layers Exterior_Wall Exterior_Bracket_Screws': ['20 Exterior Framing', 'Bracket screws'],
   'new_layers Exterior_Wall Exterior_Batt_Insulation__6in_Mineral_Wool_': ['30 Exterior Envelope', 'Batt insulation, 6 in mineral wool'],
@@ -208,6 +211,9 @@ const LAYER_NAMES = {
   'new_layers Exterior_Wall Weather_Barrier__1mm__Black_': ['30 Exterior Envelope', 'Weather barrier, 1 mm black'],
   'new_layers Exterior_Wall Exterior_Hat_Channels': ['30 Exterior Envelope', 'Hat channels'],
   'new_layers Exterior_Wall Aluminum_Panel_Layer__1_8__to_panelize_': ['30 Exterior Envelope', 'Aluminum panels, 20 × 40 in'],
+  'new_layers Interior_Wall Interior_Plates__Top___Bottom_': ['40 Interior Walls', 'Steel track, top and bottom'],
+  'new_layers Interior_Wall Interior_Studs_2x6__Vertical_16in_': ['40 Interior Walls', 'Steel C-studs, 6 in at 16 in'],
+  'new_layers Interior_Wall Interior_Blocking__48in_': ['40 Interior Walls', 'Steel blocking at 48 in'],
   'new_layers Interior_Wall Interior_Stud_to_Structure_Brackets': ['40 Interior Walls', 'Stud-to-structure brackets'],
   'new_layers Interior_Wall Interior_Bracket_Screws': ['40 Interior Walls', 'Bracket screws'],
   'new_layers Interior_Wall Interior_Batt_Insulation__6in_Mineral_Wool_': ['40 Interior Walls', 'Batt insulation, 6 in mineral wool'],
@@ -243,12 +249,14 @@ const STATIC_PREFIX = '00 Structure'; // in place from the first frame, as the s
 const PHASES = [
  { prefix:'10 Floors', label:'Floor Build-Up', method:'drop', dist:8, layers:[
    {c:'Raised-floor cavity', method:'fade', d:3},{c:'Raised access floor panels', d:6},{c:'Linoleum finish floor', d:6},{c:'Floor edge trim, aluminum angle', d:3}]},
- { prefix:'20 Exterior Framing', label:'Exterior Wall Brackets', method:'explode', dist:6, layers:[
+ { prefix:'20 Exterior Framing', label:'Exterior Wall Framing', method:'explode', dist:6, layers:[
+   {c:'Steel track, top and bottom', method:'drop', dist:10, d:4},{c:'Steel C-studs, 6 in at 16 in', method:'drop', dist:14, d:7},{c:'Steel blocking at 48 in', method:'drop', dist:8, d:5},
    {c:'Stud-to-structure brackets', d:6},{c:'Bracket screws', dist:4, d:5}]},
  { prefix:'30 Exterior Envelope', label:'Exterior Envelope', method:'explode', dist:16, layers:[
    {c:'Batt insulation, 6 in mineral wool', d:7},{c:'Backer board, ⅝ in gypsum', method:'grow', d:5},{c:'Weather barrier, 1 mm black', method:'grow', d:5},
    {c:'Hat channels', d:7},{c:'Aluminum panels, 20 × 40 in', d:9}]},
  { prefix:'40 Interior Walls', label:'Interior Walls', method:'rise', dist:10, layers:[
+   {c:'Steel track, top and bottom', d:4},{c:'Steel C-studs, 6 in at 16 in', d:6.5},{c:'Steel blocking at 48 in', d:5},
    {c:'Stud-to-structure brackets', method:'explode', dist:5, d:5},{c:'Bracket screws', method:'explode', dist:4, d:4.5},
    {c:'Batt insulation, 6 in mineral wool', d:6},{c:'Backer board, ⅝ in gypsum', method:'grow', d:4.5},{c:'Hat channels', d:5.5},{c:'Gypsum drywall, ½ in', method:'grow', d:5}]},
  { prefix:'50 Glazing', label:'Glazing', method:'drop', dist:12, layers:[{c:'Mullions', d:4},{c:'Glass', d:4.5}]},
@@ -761,23 +769,7 @@ function drawHUD(ctx, W, H, t) {
   text('#e3000f', `900 ${78 * s}px ${TITLE_FONT}`, String(pi + 1).padStart(2, '0'), 48 * s, 128 * s);
   text('#000000', `900 ${42 * s}px ${TITLE_FONT}`, ph.label, 50 * s, 184 * s); // the callouts name each layer
   if (logoImg) { const h = 72 * s, w = h * logoImg.width / logoImg.height; ctx.drawImage(logoImg, W - 52 * s - w, 44 * s, w, h); }
-  // phase bar
-  const x0 = 52 * s, x1 = W - 52 * s, y = H - 58 * s, tot = PHASES.reduce((a, p) => a + (p.t[1] - p.t[0]), 0);
-  let x = x0; const segs = [];
-  PHASES.forEach(p => { const w = (p.t[1] - p.t[0]) / tot * (x1 - x0); segs.push([x, x + w]); x += w; });
-  const cur = activePhase(t);
-  segs.forEach(([a, b], i) => {
-    ctx.fillStyle = i < cur ? '#111111' : i === cur ? '#e3000f' : 'rgba(17,17,17,.16)';
-    ctx.fillRect(a + 2 * s, y, b - a - 4 * s, 3 * s); // the bar alone, unlabelled
-  });
-  // playhead: linear inside a phase's own core time, parked on the boundary during overlaps
-  let px = x0;
-  for (let i = 0; i < PHASES.length; i++) {
-    const p = PHASES[i], prevEnd = i ? PHASES[i - 1].t[1] : -1e9, nextStart = i < PHASES.length - 1 ? PHASES[i + 1].t[0] : 1e9;
-    const cs = Math.max(p.t[0], prevEnd), ce = Math.min(p.t[1], nextStart);
-    if (t >= cs) px = lerp(segs[i][0], segs[i][1], ce > cs ? clamp01((t - cs) / (ce - cs)) : 1);
-  }
-  ctx.fillStyle = '#e3000f'; ctx.fillRect(px - 1.5 * s, y - 8 * s, 3 * s, 19 * s);
+  // (the film carries no timeline: the caption alone says where it is)
   if (tagsOn) drawTags(ctx, W, H, t, s);
 }
 // on screen the caption and timeline are HTML; the canvas carries only the leader tags
@@ -991,7 +983,7 @@ try {
   setPlaying(true);
   requestAnimationFrame(frame);
 } catch (e) { console.error(e); setProgress('Load failed: ' + e.message, 0); }
-window.__chunk = { get T() { return T; }, setT: (t) => { T = Math.min(END_T, Math.max(0, t)); }, setPlaying, END_T, ready: () => !!STEPS.length };
+window.__chunk = { get T() { return T; }, setT: (t) => { T = Math.min(END_T, Math.max(0, t)); }, setPlaying, END_T, ready: () => !!STEPS.length, get STEPS() { return STEPS; } };
 </script>
 </body>
 </html>
