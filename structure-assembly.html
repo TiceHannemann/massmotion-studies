@@ -2261,8 +2261,9 @@ function buildShots() {
       const cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, cz = (lo[2] + hi[2]) / 2;
       let az = prevAz;
       if (Math.hypot(cx - site.x, cy - site.y) > 50) az = prevAz + THREE.MathUtils.clamp(wrapPi(Math.atan2(cy - site.y, cx - site.x) - 0.35 - prevAz), -1.05, 1.05);
-      // work inside the building is seen through the faded steel from outside it, not from among the members
-      shot = { c: [cx, cy, cz], pts: [X, Y, Z], near: sg.ph.k === 'pavilion' ? 700 : 0, R: Math.max(30, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2), el0: Math.max(v[4], 0.42), az };
+      // work inside the building is seen through the faded steel; the dome, small in a big shell, is framed
+      // close (the camera just outside the shell), so it fills the picture rather than hiding in the middle
+      shot = { c: [cx, cy, cz], pts: [X, Y, Z], near: sg.ph.k === 'pavilion' ? 300 : 0, from: sg.ph.k === 'pavilion' ? 650 : 0, R: Math.max(30, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2), el0: Math.max(v[4], 0.42), az };
     }
     // the cranes stay as they are; the camera keeps clear of them: turn the shot, by the smallest amount, until
     // no mast stands between the camera and the work (the jibs are kept out of the way by the height cap below)
@@ -2310,9 +2311,14 @@ function fitShot(s) {
 // The camera stays below the cranes' jibs, so a jib can cross the top of the frame but never stand in front
 // of the work; when a shot would put it higher, it looks from a lower angle instead.
 const CAM_TOP = Math.min(...cranes.map(c => c.gz + c.h)) - 45; // the masts stand on the ground, the jibs at their tops
+// A shot with a `from` distance opens that far out, the whole building in view so it is plain where the
+// work is, then pushes in to its fitted distance over PUSH seconds (the glulam dome, deep inside the shell).
+const PUSH = 6;
 function shotPose(i, Ts) {
-  const s = shots[i], d = s.R ? s.d : s.d * fit();
-  const el = s.R ? s.el : Math.max(0.08, Math.min(s.el, Math.asin(THREE.MathUtils.clamp((CAM_TOP - s.z) / d, -1, 1))));
+  const s = shots[i];
+  let d = s.R ? s.d : s.d * fit();
+  if (s.from) d = s.from + (d - s.from) * ease(clamp01((Ts - (s.start ?? Ts)) / PUSH));
+  const el = s.R && !s.from ? s.el : Math.max(0.08, Math.min(s.el, Math.asin(THREE.MathUtils.clamp((CAM_TOP - s.z) / d, -1, 1))));
   return { x: s.x, y: s.y, z: s.z, d, el, az: s.az + DRIFT * Math.max(0, Ts - (s.start ?? Ts)) };
 }
 // How many crane masts stand in front of a shot's work: a mast counts when it is nearer the camera than the
@@ -2824,6 +2830,7 @@ function setOpacity(mesh, op) {
   if (op < 0.999) { m.transparent = true; m.opacity = op; m.depthWrite = op > 0.6; mesh.castShadow = op > 0.5; }
   else { m.opacity = 1; m.transparent = false; m.depthWrite = true; mesh.castShadow = true; }
 }
+const DOME_C = (() => { const b = new THREE.Box3(); for (const it of byPhase.pavilion) b.expandByPoint(new THREE.Vector3(...it.o.min)).expandByPoint(new THREE.Vector3(...it.o.max)); return b.getCenter(new THREE.Vector3()); })();
 function paint(T, Ts) { // T: build time, Ts: displayed time
   // isolation fades groups well back; otherwise, while a group goes up, everything else already built
   // steps back a little so the new members read
@@ -2831,7 +2838,13 @@ function paint(T, Ts) { // T: build time, Ts: displayed time
   // when the work is inside the building (floor beams, the glulam dome) the steel around it steps much
   // further back, eased in and out over a second, so the camera sees through to it
   const ph = PHASES.findLast(p => p.t0 <= T) || PHASES[0];
-  const inW = ph.inside ? ease((T - ph.t0) / 1) * (1 - ease((T - (ph.t1 - 1)) / 1)) : 0, back = 0.68 + (0.2 - 0.68) * inW;
+  // The dome goes by the camera instead: the shell is whole while the camera is far enough out to show
+  // the building, and fades to a faint outline as it pushes in to the dome (and back as it pulls away),
+  // so the camera is never close among solid members.
+  const nearDome = T >= P.pavilion.t0 ? 1 - THREE.MathUtils.smoothstep(camera.position.distanceTo(DOME_C), 420, 620) : 0;
+  let inW = ph.inside ? ease((T - ph.t0) / 1) * (1 - ease((T - (ph.t1 - 1)) / 1)) : 0;
+  inW = ph.k === 'pavilion' ? nearDome : Math.max(inW, nearDome);
+  const back = 0.68 + ((nearDome > 0 ? 0.1 : 0.2) - 0.68) * inW;
   const opOf = (K) => iso.size ? (!K || iso.has(K) || K.core ? 1 : 0.07) : (!live.size || !K || live.has(K) ? 1 : back);
   for (const it of items) {
     const K = it.key, m = it.mesh.material;
