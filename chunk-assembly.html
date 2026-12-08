@@ -268,19 +268,73 @@ const REVEAL = { layer:'60 LED Wall::LED display modules', t:[0, 0], colors:['#1
 // The schedule: the structure stands for a moment, then each layer in turn. The gap before each layer is
 // the camera's move to that layer's shot (CAM_MOVE), so nothing goes on until the move is complete; between
 // stages the shot holds a moment longer first. The reveal follows the last module, then a final overview.
-const CAM_MOVE = 2.0;
+const CAM_MOVE = 1.4;
+const OPEN_FIT = 0.9; // opening and closing overviews, as a share of the full-fit distance
+const PACE = 0.6; // every layer's time is scaled by this: the film runs brisk, with short holds on each callout
 {
-  const INTRO = 3.0, GAP = CAM_MOVE, STAGE_GAP = CAM_MOVE + 0.8;
+  const INTRO = 1.5, GAP = CAM_MOVE, STAGE_GAP = CAM_MOVE + 0.3;
   let t = INTRO;
   for (const ph of PHASES) {
     ph.layers = ph.layers.map(e => typeof e === 'string' ? { c: e, d: 5 } : e);
+    for (const e of ph.layers) e.d = +(e.d * PACE).toFixed(2);
     ph.t = [t, 0];
     for (const e of ph.layers) { e.t0 = t; t += e.d + GAP; }
     ph.t[1] = t - GAP; t += STAGE_GAP - GAP;
   }
   const last = PHASES[PHASES.length - 1].t[1];
-  REVEAL.t = [last + 0.3, last + 2.6];
-  END_T = REVEAL.t[1] + 2.4;
+  REVEAL.t = [last + 0.3, last + 2.3];
+  END_T = REVEAL.t[1] + 2.0;
+}
+
+// Sheets the model draws in the same place as the layer beneath them (the weather barrier on the backer
+// board, the hat channels half sunk in it, the LED wall's layers in one another) are moved out from the
+// wall, in inches, away from a thicker layer behind them (the "from" layer). pushOut() moves each vertex
+// directly away from the nearest point of that layer, so the move follows the wall's curve.
+const PUSH_OUT = (() => {
+  const XB = '30 Exterior Envelope::Batt insulation, 6 in mineral wool', XG = '30 Exterior Envelope::Backer board, ⅝ in gypsum';
+  return [
+    ['30 Exterior Envelope::Weather barrier, 1 mm black', 0.4, XB],   // off the backer board's face
+    ['30 Exterior Envelope::Hat channels', 2.2, XB],                  // out of the barrier, onto its face
+    ['30 Exterior Envelope::Aluminum panels, 20 × 40 in', 2.2, XB],   // and the cladding with them, over the channels
+    // the LED wall stands inside the shell's members (it was drawn in their plane), each layer a little
+    // proud of the one behind it
+    ['60 LED Wall::Cement board backing', 11, XG],
+    ['60 LED Wall::Drywall backing', 11.7, XG],
+    ['60 LED Wall::Mounting rails', 11.9, XG],
+    ['60 LED Wall::LED cabinets', 12.1, XG],
+    ['60 LED Wall::LED display modules', 12.6, XG],
+  ];
+})();
+function pushOut(name, inches, from) {
+  const layer = LAYERS.get(name), ref = LAYERS.get(from);
+  if (!layer || !ref) { console.warn('pushOut: no layer', layer ? from : name); return; }
+  const C = 1, H = new Map(); // the reference layer's vertices, thinned, in 1 ft cells
+  for (const part of ref.parts) { const P = part.pos0 || part.mesh.geometry.attributes.position.array;
+    for (let i = 0; i < P.length; i += 3 * 3) { const k = Math.floor(P[i] / C) + ',' + Math.floor(P[i + 1] / C) + ',' + Math.floor(P[i + 2] / C); let c = H.get(k); if (!c) H.set(k, c = []); c.push(P[i], P[i + 1], P[i + 2]); } }
+  const away = (x, y, z) => {
+    let b = null, bd = Infinity;
+    for (let r = 1; r <= 3 && !b; r++) {
+      const cx = Math.floor(x / C), cy = Math.floor(y / C), cz = Math.floor(z / C);
+      for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) for (let k = -r; k <= r; k++) {
+        const c = H.get((cx + i) + ',' + (cy + j) + ',' + (cz + k)); if (!c) continue;
+        for (let q = 0; q < c.length; q += 3) { const d = (c[q] - x) ** 2 + (c[q + 1] - y) ** 2 + (c[q + 2] - z) ** 2; if (d < bd) { bd = d; b = q; b = [c[q], c[q + 1], c[q + 2]]; } }
+      }
+    }
+    if (!b) return [0, 0, 0];
+    const v = [x - b[0], y - b[1], z - b[2]], l = Math.hypot(...v) || 1; return v.map(t => t / l);
+  };
+  const ft = inches / 12;
+  for (const part of layer.parts) {
+    const g = part.mesh.geometry, a = g.attributes.position;
+    if (!part.pos0) part.pos0 = a.array.slice();
+    const P = a.array, P0 = part.pos0, cache = new Map();
+    for (let i = 0; i < P.length; i += 3) {
+      const k = Math.round(P0[i] * 4) + ',' + Math.round(P0[i + 1] * 4) + ',' + Math.round(P0[i + 2] * 4); // one lookup per 3 in cell
+      let w = cache.get(k); if (!w) { w = away(P0[i], P0[i + 1], P0[i + 2]); cache.set(k, w); }
+      P[i] = P0[i] + w[0] * ft; P[i + 1] = P0[i + 1] + w[1] * ft; P[i + 2] = P0[i + 2] + w[2] * ft;
+    }
+    a.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere();
+  }
 }
 
 // Camera push-ins (none in this sequence: the callouts name each layer instead).
@@ -483,6 +537,7 @@ async function loadAll() {
     layer.geoBox = (layer.geoBox || new THREE.Box3()).union(geo.boundingBox);
     setProgress('Building layers…', 0.72 + 0.28 * k / meta.layers.length);
   });
+  for (const [n, inches, from] of PUSH_OUT) pushOut(n, inches, from);
   setProgress('Building timeline…', 1);
 }
 
@@ -700,10 +755,12 @@ function buildCamTrack(modelFit) {
     const ds = ps.map(p => Math.hypot(p.c[0] - cx, p.c[1] - cy, p.c[2] - cz)).sort((a, b) => a - b), R = Math.max(5, ds[Math.floor((ds.length - 1) * 0.9)]);
     const sa = sideAz(cx, cy, cz), az = Number.isNaN(sa) ? prevAz : prevAz + THREE.MathUtils.clamp(((sa - prevAz + 540) % 360) - 180, -60, 60);
     prevAz = az;
-    return { t0: st.start, end: st.end, target: new THREE.Vector3(cx, cy, cz), dist: THREE.MathUtils.clamp(R * 1.7 / Math.sin(half), modelFit * 0.36, modelFit), el: ORBIT.el + 6, az };
+    return { t0: st.start, end: st.end, target: new THREE.Vector3(cx, cy, cz), dist: THREE.MathUtils.clamp(R * 1.7 / Math.sin(half), modelFit * 0.45, modelFit * OPEN_FIT), el: ORBIT.el + 6, az };
   });
-  // the opening and closing overviews
-  const ov = (t0, az) => ({ t0, end: t0, target: MODEL_C.clone(), dist: modelFit, el: ORBIT.el, az });
+  // the opening and closing overviews: framed tight to the chunk (the fit's margin left the opening
+  // small on the page), and the first layer keeps the opening shot, so the film does not start by sliding
+  const ov = (t0, az) => ({ t0, end: t0, target: MODEL_C.clone(), dist: modelFit * OPEN_FIT, el: ORBIT.el, az });
+  if (SHOTS.length) Object.assign(SHOTS[0], { target: MODEL_C.clone(), dist: modelFit * OPEN_FIT, el: ORBIT.el });
   SHOTS.unshift(ov(0, SHOTS[0]?.az ?? ORBIT.az0));
   SHOTS.push(ov(PHASES[PHASES.length - 1].t[1] + CAM_MOVE, prevAz));
 }
@@ -983,7 +1040,7 @@ try {
   setPlaying(true);
   requestAnimationFrame(frame);
 } catch (e) { console.error(e); setProgress('Load failed: ' + e.message, 0); }
-window.__chunk = { get T() { return T; }, setT: (t) => { T = Math.min(END_T, Math.max(0, t)); }, setPlaying, END_T, ready: () => !!STEPS.length, get STEPS() { return STEPS; } };
+window.__chunk = { get T() { return T; }, setT: (t) => { T = Math.min(END_T, Math.max(0, t)); }, setPlaying, END_T, ready: () => !!STEPS.length, get STEPS() { return STEPS; }, pushOut };
 </script>
 </body>
 </html>
