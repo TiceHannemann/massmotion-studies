@@ -216,46 +216,100 @@ const DOOR_W = 5;            // clear width of a doorway, ft (1.5 m)
 const WALL_H = 8;            // partition height, ft
 const AREA_PP = 8;           // ft² per person at the assembly area (0.75 m²)
 const areaR = (n) => Math.sqrt(n * AREA_PP / Math.PI);
+const N_FLIGHTS = 10, H_FLIGHT = (Z_TOP - Z_GROUND) / N_FLIGHTS;
+const RISER = H_FLIGHT / Math.round(H_FLIGHT / (7 / 12)), G_STAIR = 7 / 11; // riser, and rise over run of a flight
+const LANDING = 4.5, STAIR_W = 4.5;  // landing depth and stair width, ft
+// The two inclined concrete legs (FECC columns, 16 ft across): a point on each axis, the axis direction,
+// and the leg's section cut level, an ellipse of half-widths ax (east-west) and by (north-south).
+const LEGS = [[87.79, 77.70], [87.81, -68.73]].map(([x, y]) => {
+  const d = [-0.4835, 0.0003, 0.8754], r = 8;
+  return { p: [x, y, 255.72], d, r, kx: d[0] / d[2], ax: r / d[2], by: r, z0: 205, z1: 368 };
+});
+const TOP_FLOOR = OBJ.filter((o) => /^FLOOR/.test(o.tag) && Math.abs(o.c[2] - Z_TOP) < 1 && o.max[2] - o.min[2] < 0.05);
+function onTopFloor(x, y) {
+  for (const o of TOP_FLOOR) {
+    if (x < o.min[0] || x > o.max[0] || y < o.min[1] || y > o.max[1]) continue;
+    const p = o.p, I = o.i;
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+      const s1 = (p[b] - p[a]) * (y - p[a + 1]) - (p[b + 1] - p[a + 1]) * (x - p[a]);
+      const s2 = (p[c] - p[b]) * (y - p[b + 1]) - (p[c + 1] - p[b + 1]) * (x - p[b]);
+      const s3 = (p[a] - p[c]) * (y - p[c + 1]) - (p[a + 1] - p[c + 1]) * (x - p[c]);
+      if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)) return true;
+    }
+  }
+  return false;
+}
 
 // ---- the three cores ---------------------------------------------------------------------------
 const CORES = [];
 {
-  // Ring core: the cylinder on the west side, entered from the arc-shaped landing on its north side.
+  // Every stair falls in ten flights of nineteen risers (7 in rise, 11 in going), with a landing between
+  // flights. People walk the sloped line of the nosings.
+  // Main core: the cylinder on the west side, entered from the arc-shaped landing on its north side.
+  // A switchback stair in its east half, flights running north and south; four lifts in the west half.
   const wall = one(/Cylinder_Ring_Stair Enclosure Walls/);
   const C = [wall.c[0], wall.c[1]], R = (wall.max[0] - wall.min[0]) / 2;
   const arc = one(/Ring stair \| Radial access Z 339/);
-  const bot = one(/Ring stair \| Radial access Z 228/);
-  const botLand = one(/Ring stair \| Curved landing Z 228/);
-  const ramps = find(/Cylinder Ring Stair \| Sloped ramp/);
-  // the stair door is the point of the arc landing nearest the top of the highest ramp
-  const topRamp = ramps.reduce((a, b) => b.c[2] > a.c[2] ? b : a), rampTop = rampLine(topRamp)[0];
+  const xa = C[0] + 12.5, xb = C[0] + 17.5, run = H_FLIGHT / G_STAIR;
+  const yN = C[1] + 8.5, yS = yN - run, yLN = yN + LANDING / 2, yLS = yS - LANDING / 2;
+  const head = [xb, yLN];
   let door = null, best = 1e9;
-  for (const v of verts(arc)) { const d = d2(v, rampTop); if (d < best) { best = d; door = [v[0], v[1]]; } }
-  const [bx, by] = norm2(bot.c[0] - C[0], bot.c[1] - C[1]);
-  const exitDoor = [bot.c[0], bot.c[1]];
+  for (const v of verts(arc)) { const d = d2(v, head); if (d < best) { best = d; door = [v[0], v[1]]; } }
+  const pts = [[door[0], door[1], Z_TOP], [xb, yLN, Z_TOP]];
+  for (let f = 0, z = Z_TOP; f < N_FLIGHTS; f++, z -= H_FLIGHT) {
+    const zb = z - H_FLIGHT;
+    if (f % 2 === 0) pts.push([xb, yN, z], [xb, yS, zb], [xb, yLS, zb], [xa, yLS, zb]); // south on the east flight
+    else pts.push([xa, yS, z], [xa, yN, zb], [xa, yLN, zb]); // north on the west flight
+    if (f % 2 === 1 && f < N_FLIGHTS - 1) pts.push([xb, yLN, zb]);
+  }
+  // out through the wall at the foot of the stair, east along the bottom landing
+  const exitDoor = [C[0] + Math.sqrt(R * R - (yLN - C[1]) ** 2), yLN], exitN = norm2(exitDoor[0] - C[0], exitDoor[1] - C[1]);
+  pts.push([exitDoor[0], exitDoor[1], Z_GROUND]);
   CORES.push({
-    name: 'Ring core', ring: { C, R, arc },
+    name: 'Main core', kind: 'switchback', ring: { C, R, arc }, pts,
+    flights: { xa, xb, yN, yS, yLN, yLS },
+    lifts: [[-17, 6.5], [-17, -6.5], [3.5, 6.5], [3.5, -6.5]].map(([x, y]) => [C[0] + x, C[1] + y]),
     doorsTop: [door],
-    exitDoor, exitOut: [exitDoor[0] + bx * 4, exitDoor[1] + by * 4], exitN: [bx, by],
-    ramps, stairTop: door, stairBot: [botLand.c[0], botLand.c[1], botLand.c[2]],
+    exitDoor, exitOut: [exitDoor[0] + exitN[0] * 4, exitDoor[1] + exitN[1] * 4], exitN,
   });
-  // The two inclined cores: a landing at the top and the bottom, doors in the landing ends.
+  // The two leg cores: a stair winding down round each of the inclined concrete legs, the old shafts
+  // taken away. The legs are the FECC columns of the structure model, brought into this model's frame.
   const thr = find(/Enclosure Thresholds/);
-  for (const top of find(/Floor Landings 008/).sort((a, b) => b.c[1] - a.c[1])) {
-    const north = top.c[1] > 0;
-    const bot = find(/Floor Landings 000/).find((o) => (o.c[1] > 0) === north);
-    const near = (land, z) => thr.filter((t) => Math.abs(t.c[2] - z) < 1.5 && d2(t.c, land.c) < 9);
-    const doorsTop = near(top, Z_TOP).map((t) => [t.c[0], t.c[1]]);
-    const bd = near(bot, bot.c[2])[0];
-    const exitN = norm2(bd.c[0] - bot.c[0], bd.c[1] - bot.c[1]);
-    const exitDoor = [bd.c[0], bd.c[1]];
+  for (const leg of LEGS) {
+    const north = leg.p[1] > 0, dir = north ? -1 : 1;
+    const a = leg.ax + 0.6 + STAIR_W / 2, b = leg.by + 0.6 + STAIR_W / 2;
+    const cx = (z) => leg.p[0] + leg.kx * (z - leg.p[2]);
+    const at = (th, z) => [cx(z) + a * Math.cos(th), leg.p[1] + b * Math.sin(th), z];
+    const out = (th) => norm2(Math.cos(th) / a, Math.sin(th) / b);
+    // the head of the stair: where a door at its outer edge opens onto the top floor, nearest the old doors
+    const old = thr.filter((t) => Math.abs(t.c[2] - Z_TOP) < 1.5 && Math.abs(t.c[1] - leg.p[1]) < 12);
+    const om = [old.reduce((s, t) => s + t.c[0], 0) / old.length, old.reduce((s, t) => s + t.c[1], 0) / old.length];
+    let th0 = 0, dTop = null; best = 1e9;
+    for (let k = 0; k < 360; k++) {
+      const th = k * Math.PI / 180, p = at(th, Z_TOP), n = out(th), q = [p[0] + n[0] * (STAIR_W / 2 + 1.5), p[1] + n[1] * (STAIR_W / 2 + 1.5)];
+      if (!onTopFloor(q[0], q[1])) continue;
+      const d = d2(q, om); if (d < best) { best = d; th0 = th; dTop = q; }
+    }
+    const pts = [[dTop[0], dTop[1], Z_TOP], at(th0, Z_TOP)];
+    let th = th0, z = Z_TOP; const D = 0.02 * dir;
+    for (let f = 0; f < N_FLIGHTS; f++) {
+      const zEnd = Z_TOP - (f + 1) * H_FLIGHT;
+      while (z > zEnd + 1e-9) {
+        // the fall of this step: G_STAIR times its horizontal travel, which includes the leg's own lean
+        let dz = 0;
+        for (let it = 0; it < 4; it++) { const p = at(th, z), q = at(th + D, z - dz); dz = G_STAIR * Math.hypot(q[0] - p[0], q[1] - p[1]); }
+        if (z - dz < zEnd) { th += D * (z - zEnd) / dz; z = zEnd; } else { th += D; z -= dz; }
+        pts.push(at(th, z));
+      }
+      if (f < N_FLIGHTS - 1) for (let l = 0; l < LANDING;) { const p = at(th, z); th += D; const q = at(th, z); l += d2(p, q); pts.push(q); }
+    }
+    const n = out(th), e = at(th, Z_GROUND), exitDoor = [e[0] + n[0] * (STAIR_W / 2 + 0.5), e[1] + n[1] * (STAIR_W / 2 + 0.5)];
+    pts.push([exitDoor[0], exitDoor[1], Z_GROUND]);
     CORES.push({
-      name: north ? 'North incline' : 'South incline',
-      doorsTop,
-      exitDoor, exitOut: [exitDoor[0] + exitN[0] * 4, exitDoor[1] + exitN[1] * 4], exitN,
-      ramps: find(/Ramps \| Inclined .* \| Sloped ramp/).filter((o) => (o.c[1] > 0) === north),
-      stairTop: [top.c[0], top.c[1], Z_TOP], stairBot: [bot.c[0], bot.c[1], bot.c[2]],
-      cap: north ? find(/Inclined North \| Bottom closure/)[0] : find(/Inclined South \| Bottom closure/)[0],
+      name: north ? 'North leg' : 'South leg', kind: 'helix', leg: { ...leg, a, b, cx },
+      pts, doorsTop: [dTop],
+      exitDoor, exitOut: [exitDoor[0] + n[0] * 4, exitDoor[1] + n[1] * 4], exitN: n,
     });
   }
 }
@@ -312,11 +366,7 @@ function makeLane(path, off) {
   return makePath(pts);
 }
 for (const c of CORES) {
-  const ramps = c.ramps.slice().sort((a, b) => b.c[2] - a.c[2]);
-  const pts = [[c.stairTop[0], c.stairTop[1], Z_TOP]];
-  for (const r of ramps) pts.push(...rampLine(r));
-  pts.push(c.stairBot, [c.exitDoor[0], c.exitDoor[1], c.stairBot[2]]);
-  c.stair = makePath(pts);
+  c.stair = makePath(c.pts);
   c.lanes = [makeLane(c.stair, -0.85), makeLane(c.stair, 0.85)];
 }
 
@@ -699,7 +749,8 @@ const GG = (() => {
   for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) {
     const x = G.x0 + (i + 0.5) * G.cs, y = G.y0 + (j + 0.5) * G.cs;
     if (Math.hypot(x - ring.C[0], y - ring.C[1]) < ring.R + 1) G.walk[j * G.w + i] = 0;
-    for (const c of CORES) if (c.cap && x > c.cap.min[0] - 1 && x < c.cap.max[0] + 1 && y > c.cap.min[1] - 1 && y < c.cap.max[1] + 1) G.walk[j * G.w + i] = 0;
+    // the foot of each leg and the stair wound round it
+    for (const c of CORES) if (c.leg) { const L = c.leg, ea = L.a + STAIR_W / 2 + 0.4, eb = L.b + STAIR_W / 2 + 0.4; if (((x - L.cx(Z_GROUND)) / ea) ** 2 + ((y - L.p[1]) / eb) ** 2 < 1) G.walk[j * G.w + i] = 0; }
   }
   G.dW = wallDist(G);
   return G;
@@ -1080,6 +1131,8 @@ const M = {
 };
 for (const o of OBJ) {
   if (/Door_Leaves/.test(o.tag)) continue; // doors stand open during the evacuation
+  // the old stairs are replaced by the ones drawn below: the ring stair, and the inclined shafts whole
+  if (/Inclined_(North|South)|Cylinder_Ring_Stair (Ramps|Rest_Landings|Floor_Landings)|Radial access Z 228/.test(o.tag)) continue;
   let m = M.stair, edges = false, g;
   if (o === ground) { m = M.ground; edges = true; g = geoOf(o.sm); }
   else if (o.sm) { m = o.ramp ? M.ramp : /^Structure/.test(o.tag) ? M.ramp : M.floor; edges = true; g = geoOf(o.sm); }
@@ -1126,6 +1179,50 @@ area.position.set(MUSTER[0], MUSTER[1], Z_GROUND + 0.1);
 for (const c of CORES) {
   scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(c.stair.P.map((p) => new THREE.Vector3(p[0], p[1], p[2] + 0.3))),
     new THREE.LineBasicMaterial({ color: 0x55565a, transparent: true, opacity: 0.35 })));
+}
+
+// The new stairs: treads and risers along each walking line (the line of the nosings) with a soffit
+// beneath; the two concrete legs the leg stairs wind round; the four lifts of the main core.
+{
+  const concrete = new THREE.MeshStandardMaterial({ color: 0xb7b4ad, roughness: 0.95 });
+  const lift = new THREE.MeshStandardMaterial({ color: 0x8d949b, roughness: 0.5, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
+  const mesh = (P, m) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.computeVertexNormals(); const x = new THREE.Mesh(g, m); scene.add(x); return g; };
+  for (const c of CORES) {
+    const smp = [], q = [0, 0, 0];
+    for (let s = 0; ; s = Math.min(c.stair.L, s + 0.2)) { c.stair.at(s, q); smp.push(q.slice()); if (s >= c.stair.L) break; }
+    const n = smp.map((_, i) => { const a = smp[Math.max(0, i - 1)], b = smp[Math.min(smp.length - 1, i + 1)]; return norm2(-(b[1] - a[1]), b[0] - a[0]); });
+    const zq = smp.map((p) => Z_GROUND + Math.ceil((p[2] - Z_GROUND) / RISER - 1e-3) * RISER), W = STAIR_W / 2;
+    const L = smp.map((p, i) => [p[0] + n[i][0] * W, p[1] + n[i][1] * W, p[2]]), Rt = smp.map((p, i) => [p[0] - n[i][0] * W, p[1] - n[i][1] * W, p[2]]);
+    c.edges = [L, Rt];
+    const T = [], U = [], E = [];
+    const quad = (A, a, b, cc, d) => A.push(...a, ...b, ...cc, ...a, ...cc, ...d);
+    for (let i = 0; i + 1 < smp.length; i++) {
+      const z = zq[i], z1 = zq[i + 1];
+      quad(T, [L[i][0], L[i][1], z], [Rt[i][0], Rt[i][1], z], [Rt[i + 1][0], Rt[i + 1][1], z], [L[i + 1][0], L[i + 1][1], z]);
+      if (Math.abs(z1 - z) > 1e-4) {
+        quad(T, [L[i + 1][0], L[i + 1][1], z], [Rt[i + 1][0], Rt[i + 1][1], z], [Rt[i + 1][0], Rt[i + 1][1], z1], [L[i + 1][0], L[i + 1][1], z1]);
+        E.push(L[i + 1][0], L[i + 1][1], z, Rt[i + 1][0], Rt[i + 1][1], z); // the nosing
+      }
+      // soffit and the two stringers, following the slope a foot under the nosings
+      if (smp[i][2] < Z_TOP - 0.01 || smp[i + 1][2] < Z_TOP - 0.01) {
+        const s0 = smp[i][2] - 1, s1 = smp[i + 1][2] - 1;
+        quad(U, [L[i][0], L[i][1], s0], [L[i + 1][0], L[i + 1][1], s1], [Rt[i + 1][0], Rt[i + 1][1], s1], [Rt[i][0], Rt[i][1], s0]);
+        for (const S of [L, Rt]) quad(U, [S[i][0], S[i][1], s0], [S[i + 1][0], S[i + 1][1], s1], [S[i + 1][0], S[i + 1][1], zq[i + 1] + 0.25], [S[i][0], S[i][1], zq[i] + 0.25]);
+      }
+    }
+    mesh(T, M.stair); mesh(U, M.stair);
+    const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.Float32BufferAttribute(E, 3)); scene.add(new THREE.LineSegments(eg, M.edge));
+    if (c.leg) {
+      const Lg = c.leg, d = new THREE.Vector3(...Lg.d).normalize(), t0 = (Lg.z0 - Lg.p[2]) / Lg.d[2], t1 = (Lg.z1 - Lg.p[2]) / Lg.d[2], tm = (t0 + t1) / 2;
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(Lg.r, Lg.r, (t1 - t0) * d.length(), 64, 1), concrete);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+      m.position.set(Lg.p[0] + Lg.d[0] * tm, Lg.p[1] + Lg.d[1] * tm, Lg.p[2] + Lg.d[2] * tm); scene.add(m);
+    }
+    if (c.lifts) for (const [x, y] of c.lifts) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, Z_TOP + 10 - Z_GROUND, 40, 1, true).rotateX(Math.PI / 2), lift);
+      m.position.set(x, y, (Z_TOP + 10 + Z_GROUND) / 2); m.renderOrder = 2; scene.add(m);
+    }
+  }
 }
 
 // people
@@ -1206,13 +1303,22 @@ function planStatic() {
   c.beginPath(); c.arc(sx(ring.C[0]), sy(ring.C[1]), ring.R * PL.s, 0, Math.PI * 2); c.fillStyle = 'rgba(160,170,180,.18)'; c.fill();
   c.strokeStyle = 'rgba(60,64,70,.55)'; c.lineWidth = lw(1); c.stroke();
   c.strokeStyle = 'rgba(60,64,70,.35)'; c.lineWidth = lw(0.6);
-  for (const o of find(/Sloped ramp|Landings|Curved landing/)) { if (o.min[2] > 336) continue; triPath(c, o); c.stroke(); }
+  for (const co of CORES) {
+    // the stair's two edges, the lifts, and each leg cut at the top floor (its foot dashed)
+    c.strokeStyle = 'rgba(60,64,70,.35)'; c.lineWidth = lw(0.6);
+    for (const E of co.edges) { c.beginPath(); E.forEach((q, i) => i ? c.lineTo(sx(q[0]), sy(q[1])) : c.moveTo(sx(q[0]), sy(q[1]))); c.stroke(); }
+    if (co.lifts) for (const [x, y] of co.lifts) { c.beginPath(); c.arc(sx(x), sy(y), 4.5 * PL.s, 0, Math.PI * 2); c.fillStyle = 'rgba(120,126,134,.22)'; c.fill(); c.stroke(); }
+    if (co.leg) {
+      const L = co.leg;
+      c.beginPath(); c.ellipse(sx(L.cx(Z_TOP)), sy(L.p[1]), L.ax * PL.s, L.by * PL.s, 0, 0, Math.PI * 2); c.fillStyle = 'rgba(150,146,138,.45)'; c.fill(); c.strokeStyle = 'rgba(60,64,70,.6)'; c.stroke();
+      c.setLineDash([3, 3]); c.beginPath(); c.ellipse(sx(L.cx(Z_GROUND)), sy(L.p[1]), L.ax * PL.s, L.by * PL.s, 0, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+    }
+  }
   // upper floors
   for (const o of UP) {
     loopPath(c, o.sm.loops); c.fillStyle = o.ramp ? '#e2dfd8' : '#f3f2ee'; c.fill('evenodd');
     c.strokeStyle = 'rgba(60,58,54,.7)'; c.lineWidth = lw(0.9); c.stroke();
   }
-  for (const o of CONN) { c.fillStyle = '#3b3b3d'; c.fillRect(sx(o.min[0]), sy(o.max[1]), (o.max[0] - o.min[0]) * PL.s, (o.max[1] - o.min[1]) * PL.s); }
   // the ramp: chevrons pointing up the slope
   if (RAMP) {
     const [Ar, Br] = RAMP.sm.rails, C = Ar.map((a, k) => [(a[0] + Br[k][0]) / 2, (a[1] + Br[k][1]) / 2, (a[2] + Br[k][2]) / 2]);
