@@ -740,7 +740,8 @@ function buildCamTrack(modelFit) {
   const live = STEPS.filter(st => !st.static).sort((a, b) => a.start - b.start);
   const med = (v) => { v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
   const ptsOf = (n) => (LAYERS.get(n)?.pieces || []).map(p => p.c);
-  const EXT = ptsOf('30 Exterior Envelope::Aluminum panels, 20 × 40 in'), INT = ptsOf('40 Interior Walls::Batt insulation, 6 in mineral wool');
+  // the outside, from the hat channels (they carry the cladding, and their layout is fixed by the model)
+  const EXT = ptsOf('30 Exterior Envelope::Hat channels'), INT = ptsOf('40 Interior Walls::Batt insulation, 6 in mineral wool');
   const nearest = (set, x, y, z) => { let b = null, bd = Infinity; for (const q of set) { const d = (q[0] - x) ** 2 + (q[1] - y) ** 2 + (q[2] - z) ** 2; if (d < bd) { bd = d; b = q; } } return [b, Math.sqrt(bd)]; };
   const sideAz = (cx, cy, cz) => { // work nearer the skin is seen from outside, nearer the lining from inside
     if (!EXT.length || !INT.length) return NaN;
