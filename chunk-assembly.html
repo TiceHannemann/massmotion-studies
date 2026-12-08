@@ -286,25 +286,11 @@ const PACE = 0.6; // every layer's time is scaled by this: the film runs brisk, 
   END_T = REVEAL.t[1] + 2.0;
 }
 
-// Sheets the model draws in the same place as the layer beneath them (the weather barrier on the backer
-// board, the hat channels half sunk in it, the LED wall's layers in one another) are moved out from the
-// wall, in inches, away from a thicker layer behind them (the "from" layer). pushOut() moves each vertex
-// directly away from the nearest point of that layer, so the move follows the wall's curve.
-const PUSH_OUT = (() => {
-  const XB = '30 Exterior Envelope::Batt insulation, 6 in mineral wool', XG = '30 Exterior Envelope::Backer board, ⅝ in gypsum';
-  return [
-    ['30 Exterior Envelope::Weather barrier, 1 mm black', 0.4, XB],   // off the backer board's face
-    ['30 Exterior Envelope::Hat channels', 2.2, XB],                  // out of the barrier, onto its face
-    ['30 Exterior Envelope::Aluminum panels, 20 × 40 in', 2.2, XB],   // and the cladding with them, over the channels
-    // the LED wall stands inside the shell's members (it was drawn in their plane), each layer a little
-    // proud of the one behind it
-    ['60 LED Wall::Cement board backing', 11, XG],
-    ['60 LED Wall::Drywall backing', 11.7, XG],
-    ['60 LED Wall::Mounting rails', 11.9, XG],
-    ['60 LED Wall::LED cabinets', 12.1, XG],
-    ['60 LED Wall::LED display modules', 12.6, XG],
-  ];
-})();
+// Layers the model draws in one another's place (the weather barrier on the backer board, the hat channels
+// sunk in it, the LED wall in the shell's members) are lifted clear in the model file itself, by measured
+// amounts (build/chunk-declip.mjs). pushOut() remains for trying a further move by hand:
+// [layer, inches, away from layer].
+const PUSH_OUT = [];
 function pushOut(name, inches, from) {
   const layer = LAYERS.get(name), ref = LAYERS.get(from);
   if (!layer || !ref) { console.warn('pushOut: no layer', layer ? from : name); return; }
@@ -612,6 +598,7 @@ function buildTimeline() {
   });
   CAM_END = { t: END_T - 2.4, target: MODEL_C.clone(), dist: modelFit, el: ORBIT.el };
   buildCamTrack(modelFit);
+  refineShots();
 
   // push-ins
   for (const p of PUSH) {
@@ -764,6 +751,79 @@ function buildCamTrack(modelFit) {
   if (SHOTS.length) Object.assign(SHOTS[0], { target: MODEL_C.clone(), dist: modelFit * OPEN_FIT, el: ORBIT.el });
   SHOTS.unshift(ov(0, SHOTS[0]?.az ?? ORBIT.az0));
   SHOTS.push(ov(PHASES[PHASES.length - 1].t[1] + CAM_MOVE, prevAz));
+}
+// Each layer's shot is then chosen by what the camera would actually see. For a ring of directions round
+// the layer, the scene is drawn small as it stands when the layer has gone on (later layers not yet there):
+// once with the layer alone, once with it white among everything else in black. The white that survives is
+// the layer as seen; the share that survives says how little of it is hidden behind work already in place.
+// The shot taken is the one that shows the most of the layer, held back a little from long turns.
+function refineShots() {
+  if (!SHOTS) return;
+  const W = 320, H = 180, rt = new THREE.WebGLRenderTarget(W, H), px = new Uint8Array(W * H * 4);
+  const cam = new THREE.PerspectiveCamera(FOV, 16 / 9, 0.5, 5000);
+  const white = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }), black = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide });
+  const bg = scene.background; scene.background = new THREE.Color(0, 0, 0);
+  const meshes = []; root.traverse(o => { if (o.isMesh && o.material !== undefined) meshes.push(o); });
+  const saved = meshes.map(m => [m, m.material, m.visible]);
+  const count = () => { renderer.setRenderTarget(rt); renderer.render(scene, cam); renderer.readRenderTargetPixels(rt, 0, 0, W, H, px); let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 127) n++; return n; };
+  const place = (S, az, el, dist) => { const a = THREE.MathUtils.degToRad(az), e = THREE.MathUtils.degToRad(el);
+    cam.position.copy(toThree([S.target.x + dist * Math.cos(e) * Math.cos(a), S.target.y + dist * Math.cos(e) * Math.sin(a), S.target.z + dist * Math.sin(e)]));
+    cam.lookAt(toThree([S.target.x, S.target.y, S.target.z])); cam.near = Math.max(0.5, dist * 0.02); cam.far = dist * 8 + 2000; cam.updateProjectionMatrix(); };
+  let prevAz = SHOTS[0].az;
+  const live = STEPS.filter(st => !st.static).sort((a, b) => a.start - b.start);
+  for (let k = 2; k < SHOTS.length - 1; k++) { // (the first layer keeps the opening shot)
+    const S = SHOTS[k], st = live[k - 1]; if (!st) continue;
+    applyTime(st.end + 0.01, true); // the layer at rest, everything before it in place, nothing after
+    const mine = new Set(st.layer.parts.map(p => p.mesh));
+    for (const s of saved) s[2] = s[0].visible; // what is there at this moment
+    let best = null;
+    // A layer of small parts spread over the whole chunk (trim, tracks, brackets, screws) is too small to
+    // read from a shot framing all of it: the camera goes in close on the thickest cluster of its pieces.
+    const d0 = S.dist, t0 = S.target.clone();
+    const cluster = () => { const C = d0 * 0.12, G = new Map(); let top = null;
+      for (const p of st.layer.pieces) { const key = p.c.map(v => Math.floor(v / C)).join(','); let g = G.get(key); if (!g) G.set(key, g = { n: 0, s: [0, 0, 0] }); g.n++; for (let a = 0; a < 3; a++) g.s[a] += p.c[a]; if (!top || g.n > top.n) top = g; }
+      return top ? new THREE.Vector3(top.s[0] / top.n, top.s[1] / top.n, top.s[2] / top.n) : t0; };
+    for (const [near, tgt] of [[1, t0], [0.45, null], [0.25, null]]) { if (best && best.alone >= 2000) break;
+      if (best) { best.keep = { target: S.target.clone(), dist: S.dist }; }
+      const prev = best; S.target = tgt || cluster(); S.dist = d0 * near; best = null;
+    for (let az = 0; az < 360; az += 30) for (const el of [ORBIT.el + 6, ORBIT.el + 26]) {
+      const A = S.az + az; place(S, A, el, S.dist);
+      for (const [m, , v] of saved) { m.material = white; m.visible = v && mine.has(m); }
+      const alone = count(); if (alone < 6) continue;
+      for (const [m, , v] of saved) { m.visible = v; m.material = mine.has(m) ? white : black; }
+      const seen = count();
+      const turn = Math.abs(((A - prevAz + 540) % 360) - 180);
+      const score = seen * Math.sqrt(seen / alone) * (1 - 0.5 * turn / 180);
+      if (!best || score > best.score) best = { score, az: A, el, seen, alone };
+    }
+      if (prev && (!best || best.seen <= prev.seen * 1.4)) { S.target = prev.keep.target; S.dist = prev.keep.dist; best = prev; break; } // (nearer showed little more: the wider shot reads better)
+    }
+    if (best) { S.az = prevAz + (((best.az - prevAz + 540) % 360) - 180); S.el = best.el; S.vis = +(best.seen / best.alone).toFixed(2); S.px = [best.seen, best.alone]; }
+    prevAz = S.az;
+    // whatever still stands between that shot and the layer is ghosted while the layer goes on: each layer
+    // in place is drawn black in front of this one alone, and one that hides more than a sixteenth of it fades
+    if (best && best.seen / best.alone < 0.985) {
+      place(S, best.az, best.el, S.dist);
+      const hide = [], front = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -16 });
+      // (the layer is drawn pulled a little towards the camera, so what it lies on does not count as hiding it)
+      for (const o of STEPS) {
+        if (o === st) continue;
+        const theirs = new Set(o.layer.parts.map(p => p.mesh)); if (!saved.some(([m, , v]) => v && theirs.has(m))) continue;
+        for (const [m, , v] of saved) { m.visible = v && (mine.has(m) || theirs.has(m)); m.material = mine.has(m) ? front : black; }
+        if (best.alone - count() > best.alone * (S.dist < d0 ? 0.03 : 0.06)) hide.push(o.layer.name); // (closer in, less clutter is let stand)
+      }
+      front.dispose();
+      if (hide.length) {
+        const names = new Set(hide), next = SHOTS[k + 1];
+        GHOST_WINDOWS.push({ match: { test: n => names.has(n) }, t: [S.t0 - CAM_MOVE, (next ? next.t0 : st.end + 1) - CAM_MOVE], alpha: 0.15, auto: true });
+        S.ghost = hide;
+      }
+    }
+  }
+  SHOTS[SHOTS.length - 1].az = prevAz;
+  for (const [m, mat] of saved) m.material = mat;
+  scene.background = bg; renderer.setRenderTarget(null); rt.dispose();
+  applyTime(0, true);
 }
 function camState(t) {
   const keys = [...PHASES.map(p => p.cam), CAM_END];
@@ -1041,7 +1101,7 @@ try {
   setPlaying(true);
   requestAnimationFrame(frame);
 } catch (e) { console.error(e); setProgress('Load failed: ' + e.message, 0); }
-window.__chunk = { get T() { return T; }, setT: (t) => { T = Math.min(END_T, Math.max(0, t)); }, setPlaying, END_T, ready: () => !!STEPS.length, get STEPS() { return STEPS; }, pushOut };
+window.__chunk = { get T() { return T; }, setT: (t) => { T = Math.min(END_T, Math.max(0, t)); }, setPlaying, END_T, ready: () => !!STEPS.length, get STEPS() { return STEPS; }, get SHOTS() { return SHOTS; }, pushOut };
 </script>
 </body>
 </html>
